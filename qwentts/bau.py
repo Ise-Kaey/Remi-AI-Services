@@ -68,6 +68,9 @@ SYSTEME = ("windows", "linux", "macos")
 #: eine andere Kartenauswahl liefert. Pascal bis Blackwell.
 CUDA_ARCHITEKTUREN = "61-real;75-virtual;80-virtual;86-real;89-real;120a-real"
 
+#: Die aelteste macOS-Version, auf der das Mac-Paket laufen soll.
+MACOS_ZIEL = "14.0"
+
 #: Die MSVC-Laufzeit, die ein Windows-Paket mitbringen MUSS.
 MSVC_DLLS = ("msvcp140.dll", "vcomp140.dll", "vcruntime140.dll",
              "vcruntime140_1.dll")
@@ -133,7 +136,12 @@ def cmake_argumente(variante: str) -> list:
         argumente += ["-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON", "-DCMAKE_INSTALL_RPATH=$ORIGIN"]
     elif welches == "macos":
         argumente += ["-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
-                      "-DCMAKE_INSTALL_RPATH=@loader_path"]
+                      "-DCMAKE_INSTALL_RPATH=@loader_path",
+                      # Ohne festes Ziel naehme CMake die Version der
+                      # Baumaschine -- auf macos-26 liefe das Paket erst ab
+                      # macOS 26.
+                      "-DCMAKE_OSX_DEPLOYMENT_TARGET=" + MACOS_ZIEL,
+                      "-DCMAKE_OSX_ARCHITECTURES=arm64"]
     return argumente
 
 

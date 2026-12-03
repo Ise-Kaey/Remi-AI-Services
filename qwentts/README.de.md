@@ -40,7 +40,8 @@ veröffentlicht hat.
   `vcruntime140`, `vcruntime140_1`).
 - **Linux** wird auf Ubuntu 22.04 gebaut (glibc 2.35). Die Bibliotheken werden
   neben den Programmen gefunden (`RPATH $ORIGIN`).
-- **macOS** wird auf macOS 14 für arm64 gebaut (`RPATH @loader_path`).
+- **macOS** wird auf macOS 26 für arm64 gebaut und läuft ab macOS 14
+  (`CMAKE_OSX_DEPLOYMENT_TARGET=14.0`, `RPATH @loader_path`).
   Intel-Macs werden nicht gebaut.
 - Keine Builds für Vulkan oder ROCm.
 

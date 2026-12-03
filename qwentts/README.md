@@ -39,7 +39,8 @@ The tags show up under Releases once the `qwentts` workflow has published them.
   `vcruntime140`, `vcruntime140_1`).
 - **Linux** is built on Ubuntu 22.04 (glibc 2.35), with libraries found next to
   the binaries (`RPATH $ORIGIN`).
-- **macOS** is built on macOS 14 for arm64 (`RPATH @loader_path`). Intel Macs are not built.
+- **macOS** is built on macOS 26 for arm64 and targets macOS 14 or newer
+  (`CMAKE_OSX_DEPLOYMENT_TARGET=14.0`, `RPATH @loader_path`). Intel Macs are not built.
 - No Vulkan or ROCm builds.
 
 ## What it can do

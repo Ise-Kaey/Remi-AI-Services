@@ -164,6 +164,15 @@ class TestCmake(unittest.TestCase):
     def test_mac_baut_metal(self):
         self.assertIn("-DGGML_METAL=ON", bau.cmake_argumente("macos-arm64"))
 
+    def test_mac_zielt_auf_macos_14_unabhaengig_vom_runner(self):
+        # Ohne festes Ziel nimmt CMake die Version der Baumaschine: auf
+        # macos-26 liefe das Paket erst ab macOS 26.
+        argumente = bau.cmake_argumente("macos-arm64")
+        self.assertIn("-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0", argumente)
+        self.assertIn("-DCMAKE_OSX_ARCHITECTURES=arm64", argumente)
+        for variante in ("win-cpu-x64", "linux-cpu-x64"):
+            self.assertFalse([a for a in bau.cmake_argumente(variante) if "CMAKE_OSX" in a])
+
     def test_nie_die_geteilte_bibliothek(self):
         for variante in bau.VARIANTEN:
             self.assertFalse([a for a in bau.cmake_argumente(variante) if "QWEN_SHARED" in a],

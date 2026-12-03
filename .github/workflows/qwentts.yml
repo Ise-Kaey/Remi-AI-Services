@@ -65,7 +65,7 @@ jobs:
   bauen:
     needs: auswahl
     name: ${{ matrix.variante }}
-    runs-on: ${{ matrix.system == 'windows' && 'windows-2022' || matrix.system == 'linux' && 'ubuntu-22.04' || 'macos-14' }}
+    runs-on: ${{ matrix.system == 'windows' && 'windows-2022' || matrix.system == 'linux' && 'ubuntu-22.04' || 'macos-26' }}
     timeout-minutes: 150
     permissions:
       contents: read
@@ -74,7 +74,7 @@ jobs:
       matrix: ${{ fromJSON(needs.auswahl.outputs.varianten) }}
     env:
       VARIANTE: ${{ matrix.variante }}
-      CUDA_WIN_URL: https://developer.download.nvidia.com/compute/cuda/12.8.0/network_installers/cuda_12.8.0_windows_network.exe
+      CUDA_REDIST: https://developer.download.nvidia.com/compute/cuda/redist
       CUDA_KEYRING_URL: https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
     steps:
       - uses: actions/checkout@v7
@@ -88,25 +88,54 @@ jobs:
       - name: Ninja
         run: python -m pip install ninja
 
-      # Netzwerkinstaller, still, nur was der Bau braucht. thrust bringt CUB
-      # (cub/cub.cuh, cuda/iterator), das ggml-cuda einbindet.
+      # Redist-Archive statt Netzwerkinstaller: der hing im ersten Lauf ohne
+      # jede Ausgabe. Dieselbe Auswahl wie llama.cpp (windows-setup-cuda);
+      # cuda_cccl bringt CUB/Thrust, das ggml-cuda einbindet. Versionen und
+      # Summen aus redistrib_12.8.0.json.
       - name: CUDA 12.8 (Windows)
         if: matrix.variante == 'win-cuda12-x64'
+        timeout-minutes: 20
         shell: pwsh
         run: |
-          $installer = Join-Path $env:RUNNER_TEMP "cuda_netz.exe"
-          Invoke-WebRequest -Uri $env:CUDA_WIN_URL -OutFile $installer
-          $teile = "-s nvcc_12.8 cudart_12.8 cublas_12.8 cublas_dev_12.8 thrust_12.8 visual_studio_integration_12.8"
-          $p = Start-Process -FilePath $installer -ArgumentList $teile -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "CUDA-Installer endete mit $($p.ExitCode)" }
+          $teile = @(
+            @{ n = "cuda_nvcc"; v = "12.8.61"; s = "d0158c4dd6565c0c9bca50d2e0bd5fd944d40333725a1c6875ef1840b719abfc" },
+            @{ n = "cuda_cudart"; v = "12.8.57"; s = "2c7aa62a195d79229d4381c8bd0174a30502cf3d8124c6e94ee50a7fc8a1e9f4" },
+            @{ n = "cuda_nvrtc"; v = "12.8.61"; s = "e43603b09f8a52d681ceb814c00b655af19da53692ab91671dabbf8071c8f93d" },
+            @{ n = "libcublas"; v = "12.8.3.14"; s = "a2f990cf61f0086d942632f2455727240baa9378c2e9fa2bdda56ef81f6cf8ad" },
+            @{ n = "cuda_nvtx"; v = "12.8.55"; s = "b7adc1e695e443d64f922367cbc5432871fac0cbcb05e04a196866695c5e7fc9" },
+            @{ n = "cuda_profiler_api"; v = "12.8.55"; s = "8a285933dcde9b0589efc750c2d8520d4f678def3194f348f9901c2f00d0f2a3" },
+            @{ n = "visual_studio_integration"; v = "12.8.55"; s = "c66aeee885db276b831265a7153fb31e77d7817fac0da6e8f6a328c3e700df1c" },
+            @{ n = "cuda_cccl"; v = "12.8.55"; s = "e218372c742d1ff2df9fbef82803e36c4fb05cffb51e9f123b380ad9c51e6965" }
+          )
           $cuda = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
-          if (-not (Test-Path "$cuda\bin\nvcc.exe")) { throw "nvcc fehlt nach der Installation" }
+          $ablage = Join-Path $env:RUNNER_TEMP "cuda_redist"
+          New-Item -ItemType Directory -Force $cuda, $ablage | Out-Null
+          # Ausdruecklich die Windows-Programme, nicht die aus Git fuer Windows.
+          $curl = Join-Path $env:SystemRoot "System32\curl.exe"
+          $tar = Join-Path $env:SystemRoot "System32\tar.exe"
+          foreach ($t in $teile) {
+            $name = "$($t.n)-windows-x86_64-$($t.v)-archive"
+            $zip = Join-Path $ablage "$name.zip"
+            Write-Host "== $name"
+            & $curl -sSfL --retry 3 --connect-timeout 30 -o $zip "$env:CUDA_REDIST/$($t.n)/windows-x86_64/$name.zip"
+            if ($LASTEXITCODE -ne 0) { throw "Laden von $name endete mit $LASTEXITCODE" }
+            $ist = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+            if ($ist -ne $t.s) { throw "Pruefsumme von $name passt nicht: $ist" }
+            & $tar -xf $zip -C $ablage
+            if ($LASTEXITCODE -ne 0) { throw "Auspacken von $name endete mit $LASTEXITCODE" }
+            xcopy "$ablage\$name\*" "$cuda\" /E /I /H /Y /Q
+            if ($LASTEXITCODE -ne 0) { throw "Kopieren von $name endete mit $LASTEXITCODE" }
+          }
+          if (-not (Test-Path "$cuda\bin\nvcc.exe")) { throw "nvcc fehlt nach dem Auspacken" }
+          & "$cuda\bin\nvcc.exe" --version
           "CUDA_PATH=$cuda" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "CUDA_PATH_V12_8=$cuda" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "CUDACXX=$cuda\bin\nvcc.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "$cuda\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
       - name: CUDA 12.8 (Linux)
         if: matrix.variante == 'linux-cuda12-x64'
+        timeout-minutes: 30
         run: |
           wget -q "$CUDA_KEYRING_URL" -O "$RUNNER_TEMP/cuda-keyring.deb"
           sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"

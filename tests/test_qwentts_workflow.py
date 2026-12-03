@@ -72,7 +72,10 @@ class TestQwenttsWorkflow(unittest.TestCase):
         runs_on = self.wf["jobs"]["bauen"]["runs-on"]
         for system, runner in (("windows", "windows-2022"), ("linux", "ubuntu-22.04")):
             self.assertIn("matrix.system == '%s' && '%s'" % (system, runner), runs_on)
-        self.assertIn("'macos-14'", runs_on)
+        # macos-14 gibt es nicht mehr ("configuration ... is not supported",
+        # 03.12.2026); fest benannt statt macos-latest, das still wandert.
+        self.assertIn("'macos-26'", runs_on)
+        self.assertNotIn("latest", runs_on)
 
     def test_kein_ausdruck_in_einer_shellzeile(self):
         for schritt in _alle_schritte(self.wf):
@@ -175,6 +178,24 @@ class TestQwenttsWorkflow(unittest.TestCase):
         checkouts = [s["uses"] for job in tests["jobs"].values() for s in job["steps"]
                      if s.get("uses", "").startswith("actions/checkout")]
         self.assertEqual(checkouts, ["actions/checkout@v7"])
+
+    def test_cuda_windows_aus_redist_archiven(self):
+        # Der Netzwerkinstaller hing im ersten Lauf (03.12.2026) ohne jede
+        # Ausgabe, bis der Job abgebrochen wurde. Die Redist-Archive sind
+        # einzeln ladbar, pruefbar und brauchen keinen Installer.
+        lauf = _schritt(self.wf, "bauen", "CUDA 12.8 (Windows)")["run"]
+        self.assertNotIn("Start-Process", lauf)
+        self.assertNotIn("network_installers", self.text)
+        self.assertIn("Get-FileHash", lauf)
+        for teil in ("cuda_nvcc", "cuda_cudart", "libcublas", "cuda_cccl"):
+            self.assertRegex(lauf, r'%s"\s*;\s*v\s*=\s*"[0-9.]+"\s*;\s*s\s*=\s*"[0-9a-f]{64}"' % teil)
+
+    def test_cuda_schritte_haben_eine_frist(self):
+        # Ein haengender Schritt darf nicht die 150 Minuten des Jobs fressen.
+        for name in ("CUDA 12.8 (Windows)", "CUDA 12.8 (Linux)"):
+            frist = _schritt(self.wf, "bauen", name).get("timeout-minutes", 0)
+            self.assertIsInstance(frist, int, name)
+            self.assertTrue(0 < frist <= 30, "%s: %r" % (name, frist))
 
     def test_nie_ein_rollender_kanal(self):
         self.assertNotIn("stable", self.text)
