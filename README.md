@@ -1,1 +1,81 @@
-# Remi-AI-Services
+# Remi AI Services
+
+Prebuilt binaries of open-source services that Remi AI runs locally, built
+from a pinned, unmodified copy of each project's source code.
+
+*Deutsch: [README.de.md](README.de.md)*
+
+The binaries are not tied to Remi AI. Every service is the upstream program as
+its authors wrote it, so you can download a release and run it on its own.
+
+## Services
+
+| Service | What it is | Upstream | Source here | Releases |
+|---|---|---|---|---|
+| [qwentts](qwentts/README.md) | `tts-server` and `qwen-tts`: local Qwen3-TTS text-to-speech with an OpenAI-compatible HTTP API, voice cloning and voice design | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
+
+### What the binaries can do
+
+**qwentts** (qwentts.cpp `2edb35f`, ggml `ef4555b`):
+
+- Runs the Qwen3-TTS 12 Hz models as GGUF: Base 0.6B and 1.7B for voice
+  cloning, CustomVoice for named speakers, VoiceDesign (1.7B) for voices made
+  from a text description. Q8_0 and Q4_K_M talker quantisation.
+- `tts-server`: OpenAI-style `POST /v1/audio/speech`. Raw PCM (s16le, 24 kHz,
+  mono) streams while it is being generated; WAV comes as a single file.
+  Includes a voice registry (`/v1/audio/voices`), `/v1/models` and `/health`.
+- `qwen-tts`: command-line text to WAV, including `--instruct` (voice design)
+  and `--speaker` (named speakers).
+- 11 languages, plus Mandarin dialects.
+- Packages: Windows x64 with CUDA 12.8 or CPU, Linux x64 with CUDA 12.8 or CPU,
+  macOS Apple Silicon with Metal. The CUDA builds cover Pascal (GTX 10xx)
+  through Blackwell (RTX 50xx).
+
+Details, measurements and known limits are in [qwentts/README.md](qwentts/README.md).
+
+## How releases work
+
+- **One tag per service, source version and operating system**:
+  `<service>-<commit7>-<windows|linux|macos>`. Each tag holds all variants for
+  that system as assets, a `<tag>.sha256` file (an overall checksum on the first
+  line, then one line per archive), and a `.json` description next to each archive.
+- **A published tag is never replaced.** The builds are not bit-identical, and
+  anyone who pins a checksum would break. A new source version gets a new tag,
+  and old tags stay.
+- Every archive is flat and contains the programs, their libraries, the
+  upstream licenses (`LICENSE-*`), a `HINWEIS.txt` naming source and commit,
+  and `.manifest.json` (size and SHA-256 of every file).
+- Releases are marked as pre-releases and never as "latest".
+
+## Building it yourself
+
+Every service folder has a `bau.py` that the CI uses as well. For example:
+
+```
+python qwentts/bau.py --variante linux-cpu-x64 --bau build --packen
+```
+
+The workflows under [.github/workflows](.github/workflows) only run these
+scripts. `python -m unittest discover -s tests -t .` runs the test suite without
+a compiler or network access (requires PyYAML).
+
+## Credits and licenses
+
+The services belong to their authors. This repository only adds build scripts,
+workflows and documentation (MIT, see [LICENSE](LICENSE)). The copied source
+trees keep their own licenses:
+
+- **qwentts.cpp**: ServeurpersoCom and the omnivoice.cpp authors, MIT
+- **ggml** (fork [ServeurpersoCom/ggml](https://github.com/ServeurpersoCom/ggml)): the ggml authors, MIT
+- **cpp-httplib**: yhirose, MIT · **yyjson**: YaoYuan, MIT
+- **Qwen3-TTS** models and the 12 Hz tokenizer: Alibaba Qwen team, Apache 2.0.
+  GGUF conversions: [Serveurperso/Qwen3-TTS-GGUF](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF).
+  The models are **not** part of the packages.
+- We found qwentts.cpp through
+  [andimarafioti/faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts)
+  (MIT), which offers it as an experimental GGML backend via
+  `qwentts-cpp-python`. The two are independent projects. qwentts.cpp is not
+  derived from faster-qwen3-tts.
+
+Problems with a service itself belong upstream. Problems with a package from
+this repository belong here.

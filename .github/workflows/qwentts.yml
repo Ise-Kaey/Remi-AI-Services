@@ -1,0 +1,237 @@
+# tts-server und qwen-tts aus qwentts.cpp bauen -- je System ein Release.
+#
+# Upstream liefert keine fertigen Programme (Issue #46). Gebaut wird der
+# Quellstand in qwentts/quelle/; Stand, Varianten, Tags und Archivnamen stehen
+# in qwentts/bau.py. Dieser Workflow ruft nur das Skript -- lokal baut man
+# genauso.
+#
+# NUR VON HAND (Actions -> qwentts -> Run workflow). "system" waehlt, was
+# gebaut wird. Ohne "veroeffentlichen" bleiben die Archive Artefakte des
+# Laufs. Mit ihm bekommt jedes gebaute System sein Release
+# qwentts-<commit7>-windows|linux|macos -- als Vorabversion, nie "latest".
+#
+# CUDA 12.8: die Architekturliste reicht von Pascal bis Blackwell; cudart und
+# cuBLAS liegen NICHT im Paket (Remi AI bringt sie aus seinen pip-Paketen mit,
+# wer den Dienst allein betreibt, braucht ein CUDA-12-Laufzeitpaket).
+# Linux auf ubuntu-22.04 wegen der aelteren glibc.
+#
+# KEIN ${{ }} IN run-ZEILEN: alles geht ueber env (tests/test_qwentts_workflow.py).
+
+name: qwentts
+
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: Welche Systeme bauen
+        type: choice
+        options: [alle, windows, linux, macos]
+        default: alle
+      veroeffentlichen:
+        description: Je System ein Release qwentts-<commit7>-<system> anlegen
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: qwentts
+  cancel-in-progress: false
+
+jobs:
+  auswahl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      varianten: ${{ steps.matrix.outputs.varianten }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: qwentts/bau.py
+          sparse-checkout-cone-mode: false
+
+      - id: matrix
+        env:
+          SYSTEM: ${{ inputs.system }}
+        run: |
+          echo "varianten=$(python3 qwentts/bau.py --matrix "$SYSTEM")" >> "$GITHUB_OUTPUT"
+
+  bauen:
+    needs: auswahl
+    name: ${{ matrix.variante }}
+    runs-on: ${{ matrix.system == 'windows' && 'windows-2022' || matrix.system == 'linux' && 'ubuntu-22.04' || 'macos-14' }}
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.auswahl.outputs.varianten) }}
+    env:
+      VARIANTE: ${{ matrix.variante }}
+      CUDA_WIN_URL: https://developer.download.nvidia.com/compute/cuda/12.8.0/network_installers/cuda_12.8.0_windows_network.exe
+      CUDA_KEYRING_URL: https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Ninja
+        run: python -m pip install ninja
+
+      # Netzwerkinstaller, still, nur was der Bau braucht. thrust bringt CUB
+      # (cub/cub.cuh, cuda/iterator), das ggml-cuda einbindet.
+      - name: CUDA 12.8 (Windows)
+        if: matrix.variante == 'win-cuda12-x64'
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "cuda_netz.exe"
+          Invoke-WebRequest -Uri $env:CUDA_WIN_URL -OutFile $installer
+          $teile = "-s nvcc_12.8 cudart_12.8 cublas_12.8 cublas_dev_12.8 thrust_12.8 visual_studio_integration_12.8"
+          $p = Start-Process -FilePath $installer -ArgumentList $teile -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "CUDA-Installer endete mit $($p.ExitCode)" }
+          $cuda = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
+          if (-not (Test-Path "$cuda\bin\nvcc.exe")) { throw "nvcc fehlt nach der Installation" }
+          "CUDA_PATH=$cuda" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "CUDACXX=$cuda\bin\nvcc.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "$cuda\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: CUDA 12.8 (Linux)
+        if: matrix.variante == 'linux-cuda12-x64'
+        run: |
+          wget -q "$CUDA_KEYRING_URL" -O "$RUNNER_TEMP/cuda-keyring.deb"
+          sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends cuda-toolkit-12-8
+          echo "/usr/local/cuda-12.8/bin" >> "$GITHUB_PATH"
+          echo "CUDACXX=/usr/local/cuda-12.8/bin/nvcc" >> "$GITHUB_ENV"
+
+      # vcvars64: Compiler, Ninja-Umgebung und VCToolsRedistDir, aus dem das
+      # Skript die MSVC-Laufzeit ins Paket legt.
+      - name: Bauen und packen (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat"
+          python qwentts\bau.py --bau "%RUNNER_TEMP%\bau" --variante %VARIANTE% --packen
+
+      - name: Bauen und packen (Linux, Mac)
+        if: runner.os != 'Windows'
+        run: |
+          python qwentts/bau.py --bau "$RUNNER_TEMP/bau" --variante "$VARIANTE" --packen
+
+      # Startprobe aus dem AUSGEPACKTEN Archiv: findet tts-server seine
+      # Bibliotheken neben sich? Nur ohne CUDA -- der Runner hat keinen
+      # Grafiktreiber, ggml-cuda laedt dort nicht.
+      - name: Startprobe
+        if: ${{ !contains(matrix.variante, 'cuda') }}
+        shell: bash
+        run: |
+          python qwentts/bau.py --variante "$VARIANTE" --installieren probe
+          ls -la probe
+          ./probe/tts-server --help > hilfe.txt 2>&1 || true
+          cat hilfe.txt
+          grep -q -- "--no-fa" hilfe.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.variante }}
+          path: dist/qwentts-*
+          if-no-files-found: error
+
+  # Erst wenn ALLE gewaehlten Varianten gebaut sind: ein Release, dem eine
+  # Variante seines Systems fehlt, liesse genau diese Installationen scheitern.
+  veroeffentlichen:
+    needs: bauen
+    if: inputs.veroeffentlichen
+    name: Release ${{ matrix.system }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(inputs.system == 'alle' && '["windows","linux","macos"]' || format('["{0}"]', inputs.system)) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SYSTEM: ${{ matrix.system }}
+      ZIEL_COMMIT: ${{ github.sha }}
+      FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
+    steps:
+      # Fuer qwentts/bau.py, werkzeug/forgejo_release.py und git ls-remote.
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Tag
+        run: |
+          echo "TAG=$(python3 qwentts/bau.py --tag "$SYSTEM")" >> "$GITHUB_ENV"
+
+      # Die Artefakte heissen wie die Varianten: win-*, linux-*, macos-*.
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: ${{ matrix.system == 'windows' && 'win' || matrix.system }}-*
+          merge-multiple: true
+
+      # EINE Summe ueber alle Archive des Systems: ihr erstes Wort vertritt
+      # den Inhalt des Release -- daran erkennt forgejo_release.py, dass
+      # nichts Neues kam. Darunter die Summe jedes Archivs.
+      - name: Gesamtsumme
+        run: |
+          cd dist
+          # Windows packt nur .zip, der Rest nur .tar.gz: ein leeres Muster
+          # darf nicht als Dateiname bei sha256sum ankommen.
+          shopt -s nullglob
+          archive=(qwentts-*.zip qwentts-*.tar.gz)
+          if [ "${#archive[@]}" -eq 0 ]; then echo "keine Archive fuer $SYSTEM"; exit 1; fi
+          sha256sum "${archive[@]}" | sort -k2 > "$TAG.inhalt"
+          cat "$TAG.inhalt"
+          echo "$(sha256sum "$TAG.inhalt" | cut -d' ' -f1)  $TAG" > "$TAG.sha256"
+          cat "$TAG.inhalt" >> "$TAG.sha256"
+          rm "$TAG.inhalt"
+
+      # EIN STAND, EIN TAG, NIE ERSETZT. Die Builds sind nicht bitgleich; wer
+      # die Pruefsummen festhaelt (Remi AI tut das), scheiterte nach einem
+      # zweiten Lauf an jeder Installation. Ein neuer Stand heisst: neuer
+      # Commit in qwentts/bau.py, neuer Tag.
+      - name: Release anlegen
+        run: |
+          ls -l dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG gibt es schon -- ein veroeffentlichter Stand wird nicht ersetzt."
+            exit 1
+          fi
+          gh release create "$TAG" dist/* --prerelease --latest=false \
+            --target "$ZIEL_COMMIT" --title "qwentts $TAG" \
+            --notes "tts-server und qwen-tts aus qwentts.cpp ($SYSTEM), gebaut aus qwentts/quelle/ dieses Repos. Faehigkeiten, Varianten und Urheber: qwentts/README.md. Lizenzen und Quelle in jedem Archiv (LICENSE-*, HINWEIS.txt)."
+
+      # DIE ZWEITE QUELLE: an mit der Repository-Variable FORGEJO_AKTIV = "ja",
+      # Adresse und Token als Secrets; dort muss ein Pull-Spiegel dieses Repos
+      # stehen. Ein Fehler hier haelt das GitHub-Release nicht auf.
+      - name: Forgejo
+        if: vars.FORGEJO_AKTIV == 'ja'
+        continue-on-error: true
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJO_URL: ${{ secrets.FORGEJO_URL }}
+        run: |
+          if [ -z "$FORGEJO_URL" ]; then echo "Secret FORGEJO_URL fehlt"; exit 1; fi
+          sha=$(git ls-remote origin "refs/tags/$TAG" | cut -f1)
+          if [ -z "$sha" ]; then echo "Tag $TAG fehlt bei GitHub"; exit 1; fi
+          titel=$(gh release view "$TAG" --json name --jq .name)
+          gh release view "$TAG" --json body --jq .body > forgejo_notes.md
+          python3 werkzeug/forgejo_release.py \
+            --api "${FORGEJO_URL%/}/api/v1/repos/$FORGEJO_REPO" \
+            --tag "$TAG" --sha "$sha" --titel "$titel" --notes forgejo_notes.md \
+            --github "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --summe "$TAG.sha256" dist/*

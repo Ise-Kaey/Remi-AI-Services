@@ -1,0 +1,390 @@
+"""
+qwentts/bau.py -- tts-server und qwen-tts aus qwentts.cpp bauen und packen.
+
+Upstream liefert keine fertigen Programme (qwentts.cpp Issue #46). Gebaut
+wird der Quellstand, der in diesem Repo unter qwentts/quelle/ liegt: eine
+unveraenderte Kopie von qwentts.cpp samt ggml auf den Commits unten. Die CI
+(.github/workflows/qwentts.yml) und ein lokaler Bau rufen DIESES Skript.
+
+    python qwentts/bau.py --variante win-cuda12-x64 --bau B --packen
+    python qwentts/bau.py --variante linux-cpu-x64 --installieren probe
+    python qwentts/bau.py --matrix windows          (fuer die CI)
+
+--packen        baut tts-server und qwen-tts nach B und packt nach dist/
+--installieren  packt das fertige Archiv flach in einen Ordner aus
+--matrix        gibt die Varianten eines Systems als JSON fuer die CI aus
+--tag           gibt den Release-Tag eines Systems aus (fuer die CI)
+--erneuern      ersetzt qwentts/quelle/ durch den Stand aus QUELLE_COMMIT und
+                GGML_COMMIT (nach dem Aendern beider Konstanten; braucht git)
+
+Unter Windows muss das Skript INNERHALB von vcvars64 laufen: die MSVC-Laufzeit
+(msvcp140, vcomp140, vcruntime140, vcruntime140_1) kommt aus
+%VCToolsRedistDir% und geht mit ins Paket.
+
+DER VERTRAG MIT DEN NUTZERN DER PAKETE: Tag ``qwentts-<commit7>-<system>``,
+Archiv ``qwentts-<commit7>-<variante>.zip|.tar.gz``, darin flach die
+Programme, ihre Bibliotheken, LICENSE-*, HINWEIS.txt und .manifest.json
+(Pfad -> {groesse, sha256}, dazu "_build"). Remi AI liest genau diese Namen
+(install/modelle.py dort); wer sie aendert, bricht jede Installation.
+
+Nur Standardbibliothek.
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+HIER = os.path.dirname(os.path.abspath(__file__))
+WURZEL = os.path.dirname(HIER)
+QUELLE = os.path.join(HIER, "quelle")
+
+DIENST = "qwentts"
+QUELLE_URL = "https://github.com/ServeurpersoCom/qwentts.cpp"
+GGML_URL = "https://github.com/ServeurpersoCom/ggml"
+
+#: Der Stand in qwentts/quelle/. Ein neuer Stand heisst neuer Tag.
+QUELLE_COMMIT = "2edb35f87b709a070b2d5379f77e5c52a1daa585"
+GGML_COMMIT = "ef4555b7aede4467a5de803b103615e0a5f30dd8"
+
+#: Variante -> System (der Tag-Teil). Windows packt .zip, der Rest .tar.gz.
+VARIANTEN = {
+    "win-cuda12-x64": "windows",
+    "win-cpu-x64": "windows",
+    "linux-cuda12-x64": "linux",
+    "linux-cpu-x64": "linux",
+    "macos-arm64": "macos",
+}
+SYSTEME = ("windows", "linux", "macos")
+
+#: Dieselbe Liste, die qwentts.cpp fuer CUDA 12.8 selbst waehlt -- hier
+#: festgeschrieben, damit ein anderes Toolkit auf der Baumaschine nicht still
+#: eine andere Kartenauswahl liefert. Pascal bis Blackwell.
+CUDA_ARCHITEKTUREN = "61-real;75-virtual;80-virtual;86-real;89-real;120a-real"
+
+#: Die MSVC-Laufzeit, die ein Windows-Paket mitbringen MUSS.
+MSVC_DLLS = ("msvcp140.dll", "vcomp140.dll", "vcruntime140.dll",
+             "vcruntime140_1.dll")
+
+#: Lizenzdatei im Paket -> Pfad im Quellbaum.
+LIZENZEN = (
+    ("LICENSE-qwentts.cpp", ("LICENSE",)),
+    ("LICENSE-ggml", ("ggml", "LICENSE")),
+    ("LICENSE-cpp-httplib", ("vendor", "cpp-httplib", "LICENSE")),
+)
+
+MANIFEST = ".manifest.json"
+ZIEL = os.path.join(WURZEL, "dist")
+
+
+def kurz() -> str:
+    return QUELLE_COMMIT[:7]
+
+
+def system(variante: str) -> str:
+    if variante not in VARIANTEN:
+        raise ValueError("unbekannte Variante: %s" % variante)
+    return VARIANTEN[variante]
+
+
+def tag(variante_oder_system: str) -> str:
+    """``qwentts-2edb35f-windows`` -- je System ein Release."""
+    welches = (variante_oder_system if variante_oder_system in SYSTEME
+               else system(variante_oder_system))
+    return "%s-%s-%s" % (DIENST, kurz(), welches)
+
+
+def paket_name(variante: str) -> str:
+    endung = ".zip" if system(variante) == "windows" else ".tar.gz"
+    return "%s-%s-%s%s" % (DIENST, kurz(), variante, endung)
+
+
+def matrix(welches: str) -> dict:
+    """Die Varianten eines Systems (oder ``alle``) fuer strategy.matrix."""
+    if welches != "alle" and welches not in SYSTEME:
+        raise ValueError("unbekanntes System: %s" % welches)
+    return {"include": [{"variante": v, "system": s}
+                        for v, s in VARIANTEN.items()
+                        if welches in ("alle", s)]}
+
+
+def _windows(variante: str) -> bool:
+    return system(variante) == "windows"
+
+
+def cmake_argumente(variante: str) -> list:
+    """Die Schalter fuer den Konfigurationslauf, ohne -S/-B/-G."""
+    welches = system(variante)
+    argumente = ["-DCMAKE_BUILD_TYPE=Release"]
+    if "-cuda" in variante:
+        argumente += ["-DGGML_CUDA=ON",
+                      "-DCMAKE_CUDA_ARCHITECTURES=" + CUDA_ARCHITEKTUREN]
+    elif welches == "macos":
+        argumente += ["-DGGML_METAL=ON"]
+    # Die ggml-Bibliotheken liegen neben den Programmen. Ohne relative RPATH
+    # suchte tts-server sie im Bauordner der Baumaschine.
+    if welches == "linux":
+        argumente += ["-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON", "-DCMAKE_INSTALL_RPATH=$ORIGIN"]
+    elif welches == "macos":
+        argumente += ["-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+                      "-DCMAKE_INSTALL_RPATH=@loader_path"]
+    return argumente
+
+
+def _sha256(pfad: str) -> str:
+    h = hashlib.sha256()
+    with open(pfad, "rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _dateien(ordner: str) -> list:
+    """Alles unter ``ordner`` ausser dem Manifest, relativ, mit Schraegstrichen."""
+    raus = []
+    for wurzel, _unter, dateien in os.walk(ordner):
+        for datei in dateien:
+            if datei == MANIFEST:
+                continue
+            voll = os.path.join(wurzel, datei)
+            raus.append((voll, os.path.relpath(voll, ordner).replace("\\", "/")))
+    return sorted(raus, key=lambda x: x[1])
+
+
+def _gehoert_ins_paket(name: str, windows: bool) -> bool:
+    """Programme, ggml-Bibliotheken und (unter Windows) die MSVC-Laufzeit."""
+    klein = name.lower()
+    if windows:
+        if klein in MSVC_DLLS:
+            return True
+        if klein in ("tts-server.exe", "qwen-tts.exe"):
+            return True
+        return klein.startswith("ggml") and klein.endswith(".dll")
+    if name in ("tts-server", "qwen-tts"):
+        return True
+    return name.startswith("libggml") and (".so" in name or name.endswith(".dylib"))
+
+
+def _yyjson_lizenz(quelle: str) -> str:
+    """yyjson hat keine LICENSE-Datei: die Lizenz ist der Kopfkommentar."""
+    with open(os.path.join(quelle, "vendor", "yyjson", "yyjson.h"),
+              encoding="utf-8") as f:
+        text = f.read()
+    anfang = text.find("/*")
+    ende = text.find("*/", anfang)
+    if anfang < 0 or ende < 0:
+        raise RuntimeError("yyjson.h: kein Lizenzkommentar gefunden")
+    return text[anfang:ende + 2] + "\n"
+
+
+def _hinweis(variante: str) -> str:
+    return (
+        "tts-server und qwen-tts aus qwentts.cpp\n"
+        "\n"
+        "Quelle:   %s @ %s\n"
+        "ggml:     %s @ %s\n"
+        "Variante: %s\n"
+        "Gebaut:   github.com/Ise-Kaey/Remi-AI-Services (qwentts/)\n"
+        "\n"
+        "Unveraenderter Quellstand, gebaut fuer Remi AI und frei auch ohne\n"
+        "Remi nutzbar. Die Lizenzen liegen als LICENSE-* daneben.\n"
+        % (QUELLE_URL.replace("https://", ""), QUELLE_COMMIT,
+           GGML_URL.replace("https://", ""), GGML_COMMIT, variante)
+    )
+
+
+def beipack_pfad(paket: str) -> str:
+    """Die Beschreibung neben dem Archiv: ``<name>.json`` ohne .zip/.tar.gz."""
+    name = paket[:-len(".tar.gz")] if paket.endswith(".tar.gz") else os.path.splitext(paket)[0]
+    return name + ".json"
+
+
+def packen(bau_ordner: str, quelle: str, variante: str, ziel_ordner: str) -> str:
+    """
+    Aus einem fertigen Bauordner das flache Archiv machen. Gibt seinen Pfad zurueck.
+
+    Wirft RuntimeError, wenn tts-server oder (unter Windows) ein Teil der
+    MSVC-Laufzeit fehlt: ein solches Paket startet beim Nutzer nicht.
+    """
+    windows = _windows(variante)
+    endung = ".exe" if windows else ""
+    vorhanden = sorted(n for n in os.listdir(bau_ordner)
+                       if os.path.isfile(os.path.join(bau_ordner, n)))
+    if "tts-server" + endung not in vorhanden:
+        raise RuntimeError("tts-server%s fehlt in %s" % (endung, bau_ordner))
+    if windows:
+        fehlt = [d for d in MSVC_DLLS if d not in [n.lower() for n in vorhanden]]
+        if fehlt:
+            raise RuntimeError("MSVC-Laufzeit fehlt: %s" % ", ".join(fehlt))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stufe = os.path.join(tmp, "paket")
+        os.makedirs(stufe)
+        for name in vorhanden:
+            if not _gehoert_ins_paket(name, windows):
+                continue
+            herkunft = os.path.join(bau_ordner, name)
+            if os.path.islink(herkunft):
+                # SOVERSION-Ketten (libggml.so -> .so.0 -> .so.0.9.4) bleiben
+                # Verweise; als Kopien laege jede Bibliothek dreimal im Paket.
+                os.symlink(os.readlink(herkunft), os.path.join(stufe, name))
+            else:
+                shutil.copy2(herkunft, os.path.join(stufe, name))
+        for ziel_name, teile in LIZENZEN:
+            shutil.copyfile(os.path.join(quelle, *teile), os.path.join(stufe, ziel_name))
+        with open(os.path.join(stufe, "LICENSE-yyjson"), "w", encoding="utf-8",
+                  newline="\n") as f:
+            f.write(_yyjson_lizenz(quelle))
+        with open(os.path.join(stufe, "HINWEIS.txt"), "w", encoding="utf-8",
+                  newline="\n") as f:
+            f.write(_hinweis(variante))
+
+        dateien = _dateien(stufe)
+        eintraege: dict = {rel: {"groesse": os.path.getsize(voll), "sha256": _sha256(voll)}
+                           for voll, rel in dateien}
+        eintraege["_build"] = QUELLE_COMMIT
+        with open(os.path.join(stufe, MANIFEST), "w", encoding="utf-8",
+                  newline="\n") as f:
+            json.dump(eintraege, f, indent=2, sort_keys=True)
+            f.write("\n")
+
+        os.makedirs(ziel_ordner, exist_ok=True)
+        paket = os.path.join(ziel_ordner, paket_name(variante))
+        alle = dateien + [(os.path.join(stufe, MANIFEST), MANIFEST)]
+        if paket.endswith(".zip"):
+            with zipfile.ZipFile(paket, "w", zipfile.ZIP_DEFLATED) as z:
+                for voll, rel in alle:
+                    z.write(voll, rel)
+        else:
+            with tarfile.open(paket, "w:gz") as tf:
+                for voll, rel in alle:
+                    tf.add(voll, arcname=rel)
+
+    beipack = {
+        "build": QUELLE_COMMIT,
+        "variante": variante,
+        "archiv": os.path.basename(paket),
+        "groesse": os.path.getsize(paket),
+        "sha256": _sha256(paket),
+        "dateien": len(dateien),
+        "erstellt": datetime.datetime.now(datetime.timezone.utc)
+        .strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    with open(beipack_pfad(paket), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(beipack, f, indent=2, sort_keys=True)
+        f.write("\n")
+    return paket
+
+
+def installieren(paket: str, ziel: str) -> None:
+    """Das Archiv flach nach ``ziel`` auspacken (fuer die Startprobe)."""
+    os.makedirs(ziel, exist_ok=True)
+    if paket.endswith(".zip"):
+        with zipfile.ZipFile(paket) as z:
+            z.extractall(ziel)
+    else:
+        with tarfile.open(paket, "r:gz") as tf:
+            tf.extractall(ziel, filter="data")
+
+
+def _lauf(befehl: list, cwd=None, stdout=None) -> None:
+    print("> " + " ".join(befehl), flush=True)
+    subprocess.run(befehl, cwd=cwd, check=True, stdout=stdout)
+
+
+def _archiv_auspacken(repo: str, commit: str, ziel: str) -> None:
+    """``git archive`` OHNE Zeilenend-Umwandlung -- mit core.autocrlf=true
+    kaemen Textdateien mit CRLF heraus und Binaerdateien beschaedigt."""
+    os.makedirs(ziel, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        tar_pfad = os.path.join(tmp, "stand.tar")
+        with open(tar_pfad, "wb") as f:
+            _lauf(["git", "-C", repo, "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+                   "archive", "--format=tar", commit], stdout=f)
+        with tarfile.open(tar_pfad) as tf:
+            tf.extractall(ziel, filter="data")
+
+
+def erneuern(ziel: str = QUELLE) -> None:
+    """qwentts/quelle/ durch QUELLE_COMMIT samt GGML_COMMIT ersetzen."""
+    with tempfile.TemporaryDirectory() as tmp:
+        klon = os.path.join(tmp, "qwentts.cpp")
+        _lauf(["git", "clone", QUELLE_URL + ".git", klon])
+        _lauf(["git", "-C", klon, "checkout", "--detach", QUELLE_COMMIT])
+        _lauf(["git", "-C", klon, "submodule", "update", "--init"])
+        ggml = os.path.join(klon, "ggml")
+        _lauf(["git", "-C", ggml, "fetch", "origin", GGML_COMMIT])
+        if os.path.isdir(ziel):
+            shutil.rmtree(ziel)
+        _archiv_auspacken(klon, QUELLE_COMMIT, ziel)
+        shutil.rmtree(os.path.join(ziel, "ggml"), ignore_errors=True)
+        _archiv_auspacken(ggml, GGML_COMMIT, os.path.join(ziel, "ggml"))
+
+
+def _msvc_kopieren(bau_ordner: str) -> None:
+    """Die MSVC-Laufzeit aus der vcvars-Umgebung neben die Programme legen."""
+    redist = os.environ.get("VCToolsRedistDir")
+    if not redist:
+        raise RuntimeError("VCToolsRedistDir fehlt -- das Skript muss in vcvars64 laufen")
+    for unter in ("Microsoft.VC143.CRT", "Microsoft.VC143.OpenMP"):
+        ordner = os.path.join(redist, "x64", unter)
+        for name in os.listdir(ordner):
+            if name.lower() in MSVC_DLLS:
+                shutil.copy2(os.path.join(ordner, name), os.path.join(bau_ordner, name))
+
+
+def bauen(quelle: str, bau_ordner: str, variante: str) -> None:
+    _lauf(["cmake", "-S", quelle, "-B", bau_ordner, "-G", "Ninja"]
+          + cmake_argumente(variante))
+    _lauf(["cmake", "--build", bau_ordner, "--target", "tts-server", "qwen-tts"])
+    if _windows(variante):
+        _msvc_kopieren(bau_ordner)
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=(__doc__ or "\n").split("\n")[1].strip())
+    p.add_argument("--quelle", default=QUELLE, help="Quellbaum (Vorgabe: qwentts/quelle)")
+    p.add_argument("--bau", help="Bauordner")
+    p.add_argument("--variante", choices=sorted(VARIANTEN))
+    p.add_argument("--ziel", default=ZIEL, help="wohin das Archiv geht")
+    p.add_argument("--packen", action="store_true")
+    p.add_argument("--installieren", metavar="ORDNER")
+    p.add_argument("--matrix", choices=SYSTEME + ("alle",))
+    p.add_argument("--tag", choices=SYSTEME)
+    p.add_argument("--erneuern", action="store_true")
+    a = p.parse_args(argv)
+
+    if a.matrix:
+        print(json.dumps(matrix(a.matrix), separators=(",", ":")))
+        return 0
+    if a.tag:
+        print(tag(a.tag))
+        return 0
+    if a.erneuern:
+        erneuern(a.quelle)
+        print("[OK] %s auf %s (ggml %s)" % (a.quelle, kurz(), GGML_COMMIT[:7]))
+        return 0
+    if not a.variante:
+        p.error("--variante fehlt")
+    paket = os.path.join(a.ziel, paket_name(a.variante))
+    if a.packen:
+        if not a.bau:
+            p.error("--packen braucht --bau")
+        bauen(a.quelle, a.bau, a.variante)
+        paket = packen(a.bau, a.quelle, a.variante, a.ziel)
+        print("[OK] %s" % paket)
+        print("     Beipack: %s" % beipack_pfad(paket))
+    if a.installieren:
+        installieren(paket, a.installieren)
+        print("[OK] ausgepackt nach %s" % a.installieren)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

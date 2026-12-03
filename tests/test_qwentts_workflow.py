@@ -1,0 +1,174 @@
+"""
+tests/test_qwentts_workflow.py -- der Workflow, der tts-server baut.
+
+Was die Matrix wirklich baut, zeigt erst der Lauf. Vorher festhalten laesst
+sich: nur von Hand, Varianten und Tags aus qwentts/bau.py, Rechte nur dort,
+wo veroeffentlicht wird, kein Ausdruck in einer Shellzeile, ein Release je
+System, das nie ersetzt wird, und keine Forgejo-Adresse im Klon.
+"""
+import os
+import re
+import unittest
+from typing import Any
+
+import yaml
+
+from tests import WURZEL, bau
+
+DATEI = os.path.join(WURZEL, ".github", "workflows", "qwentts.yml")
+
+
+def _laden() -> Any:
+    with open(DATEI, encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def _text() -> str:
+    with open(DATEI, encoding="utf-8") as f:
+        return f.read()
+
+
+def _ausloeser(wf) -> dict:
+    # YAML 1.1 liest den Schluessel "on" als True.
+    return wf.get("on", wf.get(True))
+
+
+def _alle_schritte(wf) -> list:
+    return [s for job in wf["jobs"].values() for s in job.get("steps", [])]
+
+
+def _schritt(wf, job: str, name: str) -> dict:
+    return next(s for s in wf["jobs"][job]["steps"] if s.get("name") == name)
+
+
+class TestQwenttsWorkflow(unittest.TestCase):
+
+    def setUp(self):
+        self.wf = _laden()
+        self.text = _text()
+
+    def test_nur_von_hand(self):
+        an = _ausloeser(self.wf)
+        self.assertEqual(list(an), ["workflow_dispatch"])
+        eingaben = an["workflow_dispatch"]["inputs"]
+        self.assertEqual(eingaben["veroeffentlichen"]["type"], "boolean")
+        self.assertIs(eingaben["veroeffentlichen"]["default"], False)
+
+    def test_systemauswahl_passt_zum_skript(self):
+        system = _ausloeser(self.wf)["workflow_dispatch"]["inputs"]["system"]
+        self.assertEqual(system["type"], "choice")
+        self.assertEqual(sorted(system["options"]), sorted(bau.SYSTEME + ("alle",)))
+
+    def test_matrix_kommt_aus_dem_skript(self):
+        # Keine zweite Liste der Varianten im Workflow.
+        lauf = self.wf["jobs"]["auswahl"]["steps"][-1]["run"]
+        self.assertIn('qwentts/bau.py --matrix "$SYSTEM"', lauf)
+        matrix = self.wf["jobs"]["bauen"]["strategy"]["matrix"]
+        self.assertEqual(matrix, "${{ fromJSON(needs.auswahl.outputs.varianten) }}")
+        for variante in bau.VARIANTEN:
+            self.assertNotIn("- variante: " + variante, self.text)
+
+    def test_jedes_system_hat_einen_runner(self):
+        runs_on = self.wf["jobs"]["bauen"]["runs-on"]
+        for system, runner in (("windows", "windows-2022"), ("linux", "ubuntu-22.04")):
+            self.assertIn("matrix.system == '%s' && '%s'" % (system, runner), runs_on)
+        self.assertIn("'macos-14'", runs_on)
+
+    def test_kein_ausdruck_in_einer_shellzeile(self):
+        for schritt in _alle_schritte(self.wf):
+            if "run" in schritt:
+                self.assertNotIn("${{", schritt["run"], schritt.get("name"))
+
+    def test_rechte_nur_im_veroeffentlichungsjob(self):
+        self.assertEqual(self.wf["permissions"], {})
+        for name, job in self.wf["jobs"].items():
+            erwartet = {"contents": "write"} if name == "veroeffentlichen" else {"contents": "read"}
+            self.assertEqual(job["permissions"], erwartet, name)
+
+    def test_veroeffentlichen_nur_nach_dem_bauen_und_nur_auf_wunsch(self):
+        job = self.wf["jobs"]["veroeffentlichen"]
+        self.assertEqual(job["needs"], "bauen")
+        self.assertIn("inputs.veroeffentlichen", job["if"])
+
+    def test_ein_release_je_gewaehltem_system(self):
+        matrix = self.wf["jobs"]["veroeffentlichen"]["strategy"]["matrix"]["system"]
+        self.assertIn("inputs.system == 'alle'", matrix)
+        self.assertIn('["windows","linux","macos"]', matrix)
+        self.assertEqual(list(bau.SYSTEME), ["windows", "linux", "macos"])
+
+    def test_tag_kommt_aus_dem_skript(self):
+        self.assertIn('qwentts/bau.py --tag "$SYSTEM"',
+                      _schritt(self.wf, "veroeffentlichen", "Tag")["run"])
+        self.assertNotIn(bau.kurz(), self.text)
+
+    def test_artefakte_des_systems(self):
+        laden = next(s for s in self.wf["jobs"]["veroeffentlichen"]["steps"]
+                     if s.get("uses", "").startswith("actions/download-artifact"))
+        muster = laden["with"]["pattern"]
+        self.assertIn("matrix.system == 'windows' && 'win'", muster)
+        # Die Artefakte heissen wie die Varianten, und die Varianten beginnen so.
+        for variante, system in bau.VARIANTEN.items():
+            self.assertTrue(variante.startswith("win-" if system == "windows" else system + "-"))
+
+    def test_actions_auf_node_24(self):
+        for schritt in _alle_schritte(self.wf):
+            uses = schritt.get("uses", "")
+            if uses.startswith("actions/checkout"):
+                self.assertEqual(uses, "actions/checkout@v5")
+            if uses.startswith("actions/setup-python"):
+                self.assertEqual(uses, "actions/setup-python@v6")
+
+    def test_ruft_das_bauskript(self):
+        aufrufe = [s["run"] for s in _alle_schritte(self.wf)
+                   if "--packen" in s.get("run", "")]
+        self.assertEqual(len(aufrufe), 2)       # Windows und der Rest
+        for aufruf in aufrufe:
+            self.assertRegex(aufruf, r"qwentts[\\/]bau\.py")
+
+    def test_ein_veroeffentlichter_stand_wird_nie_ueberschrieben(self):
+        # Die Builds sind nicht bitgleich. Ein zweiter Lauf mit --clobber
+        # ersetzte Archive, deren Pruefsummen Remi AI schon festhaelt --
+        # jede Installation scheiterte danach.
+        zeilen = "\n".join(s.get("run", "") for s in _alle_schritte(self.wf))
+        self.assertNotIn("--clobber", zeilen)
+        self.assertNotIn("gh release upload", zeilen)
+        anlegen = [s["run"] for s in _alle_schritte(self.wf)
+                   if "gh release create" in s.get("run", "")]
+        self.assertEqual(len(anlegen), 1)
+        vorher, _, nachher = anlegen[0].partition("gh release create")
+        self.assertIn("gh release view", vorher)
+        self.assertIn("exit 1", vorher)
+        self.assertIn("--prerelease --latest=false", nachher)
+
+    def test_gesamtsumme_ohne_leeres_muster(self):
+        lauf = _schritt(self.wf, "veroeffentlichen", "Gesamtsumme")["run"]
+        self.assertIn("shopt -s nullglob", lauf)
+        self.assertIn('"$TAG.sha256"', lauf)
+
+    def test_reihenfolge(self):
+        namen = [s.get("name") for s in self.wf["jobs"]["veroeffentlichen"]["steps"]]
+        self.assertLess(namen.index("Tag"), namen.index("Gesamtsumme"))
+        self.assertLess(namen.index("Gesamtsumme"), namen.index("Release anlegen"))
+        self.assertLess(namen.index("Release anlegen"), namen.index("Forgejo"))
+
+    def test_forgejo_hinter_variable_und_nie_blockierend(self):
+        schritt = _schritt(self.wf, "veroeffentlichen", "Forgejo")
+        self.assertIn("vars.FORGEJO_AKTIV == 'ja'", schritt["if"])
+        self.assertIs(schritt["continue-on-error"], True)
+        self.assertEqual(schritt["env"]["FORGEJO_URL"], "${{ secrets.FORGEJO_URL }}")
+        self.assertIn("werkzeug/forgejo_release.py", schritt["run"])
+        self.assertIn('--summe "$TAG.sha256"', schritt["run"])
+        self.assertIn('git ls-remote origin "refs/tags/$TAG"', schritt["run"])
+
+    def test_keine_forgejo_adresse_im_klon(self):
+        # Die Adresse der Instanz kommt nur aus dem Secret.
+        hosts = set(re.findall(r"https://([A-Za-z0-9.-]+)", self.text))
+        self.assertEqual(hosts - {"developer.download.nvidia.com"}, set())
+
+    def test_nie_ein_rollender_kanal(self):
+        self.assertNotIn("stable", self.text)
+        self.assertNotIn("nightly", self.text)
+
+
+if __name__ == "__main__":
+    unittest.main()
