@@ -191,11 +191,16 @@ class TestQwenttsWorkflow(unittest.TestCase):
             self.assertRegex(lauf, r'%s"\s*;\s*v\s*=\s*"[0-9.]+"\s*;\s*s\s*=\s*"[0-9a-f]{64}"' % teil)
 
     def test_cuda_schritte_haben_eine_frist(self):
-        # Ein haengender Schritt darf nicht die 150 Minuten des Jobs fressen.
+        # Ein haengender Schritt darf nicht die Frist des ganzen Jobs fressen.
         for name in ("CUDA 12.8 (Windows)", "CUDA 12.8 (Linux)"):
             frist = _schritt(self.wf, "bauen", name).get("timeout-minutes", 0)
             self.assertIsInstance(frist, int, name)
             self.assertTrue(0 < frist <= 30, "%s: %r" % (name, frist))
+
+    def test_bauen_hat_luft_fuer_cuda_unter_windows(self):
+        # win-cuda12-x64 stand im ersten Lauf (03.12.2026) nach 72 Minuten
+        # bei 95 von 193 Ninja-Schritten -- 150 Minuten reichen nicht sicher.
+        self.assertGreaterEqual(int(self.wf["jobs"]["bauen"]["timeout-minutes"]), 240)
 
     def test_nie_ein_rollender_kanal(self):
         self.assertNotIn("stable", self.text)

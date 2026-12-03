@@ -66,7 +66,9 @@ jobs:
     needs: auswahl
     name: ${{ matrix.variante }}
     runs-on: ${{ matrix.system == 'windows' && 'windows-2022' || matrix.system == 'linux' && 'ubuntu-22.04' || 'macos-26' }}
-    timeout-minutes: 150
+    # win-cuda12-x64 braucht mit vier Kernen und sechs Architekturen gut zwei
+    # Stunden (erster Lauf: 95 von 193 Schritten nach 72 Minuten).
+    timeout-minutes: 240
     permissions:
       contents: read
     strategy:
