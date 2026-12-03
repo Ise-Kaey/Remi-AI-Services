@@ -89,10 +89,13 @@ class TestForgejoWorkflow(unittest.TestCase):
         self.assertIsNotNone(muster)
         assert muster is not None
         regel = re.compile(muster.group(1).strip("'\""))
-        for gut in ("qwentts-2edb35f-windows", "qwentts-2edb35f-macos"):
+        # b1 ohne Baunummer, ab b2 mit (qwentts/bau.py, BAU).
+        for gut in ("qwentts-2edb35f-windows", "qwentts-2edb35f-macos",
+                    "qwentts-2edb35f-b2-linux", "qwentts-2edb35f-b12-windows"):
             self.assertRegex(gut, regel)
         for schlecht in ("stable", "../x", "qwentts-2edb35f-windows; rm -rf /",
-                         "qwentts-2edb35-linux"):
+                         "qwentts-2edb35-linux", "qwentts-2edb35f-b-linux",
+                         "qwentts-2edb35f-bx2-linux"):
             self.assertIsNone(regel.search(schlecht), schlecht)
 
     def test_ein_fehler_haelt_die_anderen_tags_nicht_auf(self):

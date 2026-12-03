@@ -36,14 +36,30 @@ def _quelle(wurzel: str) -> str:
     return quelle
 
 
-def _bauordner(wurzel: str, windows: bool, msvc=MSVC, mit_server=True) -> str:
+CPU_VARIANTEN = ("x64", "sse42", "haswell", "alderlake", "skylakex")
+
+
+def _bauordner(wurzel: str, windows: bool, msvc=MSVC, mit_server=True,
+               cpu=CPU_VARIANTEN, gomp=True, mac=False) -> str:
+    """Ein Bauordner, wie ihn ein Lauf mit GGML_BACKEND_DL und
+    GGML_CPU_ALL_VARIANTS hinterlaesst; unter Linux mit libgomp daneben."""
     bau_ordner = os.path.join(wurzel, "bau")
     endung = ".exe" if windows else ""
     if mit_server:
         _schreiben(os.path.join(bau_ordner, "tts-server" + endung))
     _schreiben(os.path.join(bau_ordner, "qwen-tts" + endung))
-    for name in (("ggml.dll", "ggml-base.dll", "ggml-cuda.dll") if windows
-                 else ("libggml.so", "libggml-base.so")):
+    if windows:
+        namen = ["ggml.dll", "ggml-base.dll", "ggml-cuda.dll"]
+        namen += ["ggml-cpu-%s.dll" % v for v in cpu]
+    elif mac:
+        namen = ["libggml.dylib", "libggml-base.dylib", "libggml-cpu.dylib",
+                 "libggml-metal.dylib"]
+    else:
+        namen = ["libggml.so", "libggml-base.so"]
+        namen += ["libggml-cpu-%s.so" % v for v in cpu]
+        if gomp:
+            namen += ["libgomp.so.1", "LICENSE-libgomp"]
+    for name in namen:
         _schreiben(os.path.join(bau_ordner, name))
     # Was nicht ins Paket gehoert: Zwischenstaende von CMake.
     _schreiben(os.path.join(bau_ordner, "CMakeCache.txt"))
@@ -80,19 +96,19 @@ class TestVertrag(unittest.TestCase):
         self.assertEqual(bau.GGML_COMMIT, "ef4555b7aede4467a5de803b103615e0a5f30dd8")
 
     def test_paketname_je_variante(self):
-        self.assertEqual(bau.paket_name("win-cpu-x64"), "qwentts-2edb35f-win-cpu-x64.zip")
+        self.assertEqual(bau.paket_name("win-cpu-x64"), "qwentts-2edb35f-b2-win-cpu-x64.zip")
         self.assertEqual(bau.paket_name("win-cuda12-x64"),
-                         "qwentts-2edb35f-win-cuda12-x64.zip")
+                         "qwentts-2edb35f-b2-win-cuda12-x64.zip")
         self.assertEqual(bau.paket_name("linux-cuda12-x64"),
-                         "qwentts-2edb35f-linux-cuda12-x64.tar.gz")
-        self.assertEqual(bau.paket_name("macos-arm64"), "qwentts-2edb35f-macos-arm64.tar.gz")
+                         "qwentts-2edb35f-b2-linux-cuda12-x64.tar.gz")
+        self.assertEqual(bau.paket_name("macos-arm64"), "qwentts-2edb35f-b2-macos-arm64.tar.gz")
 
     def test_tag_je_system(self):
-        self.assertEqual(bau.tag("win-cuda12-x64"), "qwentts-2edb35f-windows")
-        self.assertEqual(bau.tag("win-cpu-x64"), "qwentts-2edb35f-windows")
-        self.assertEqual(bau.tag("linux-cpu-x64"), "qwentts-2edb35f-linux")
-        self.assertEqual(bau.tag("macos-arm64"), "qwentts-2edb35f-macos")
-        self.assertEqual(bau.tag("linux"), "qwentts-2edb35f-linux")
+        self.assertEqual(bau.tag("win-cuda12-x64"), "qwentts-2edb35f-b2-windows")
+        self.assertEqual(bau.tag("win-cpu-x64"), "qwentts-2edb35f-b2-windows")
+        self.assertEqual(bau.tag("linux-cpu-x64"), "qwentts-2edb35f-b2-linux")
+        self.assertEqual(bau.tag("macos-arm64"), "qwentts-2edb35f-b2-macos")
+        self.assertEqual(bau.tag("linux"), "qwentts-2edb35f-b2-linux")
 
     def test_fuenf_varianten(self):
         self.assertEqual(set(bau.VARIANTEN),
@@ -193,6 +209,28 @@ class TestCmake(unittest.TestCase):
         with self.assertRaises(ValueError):
             bau.cmake_argumente("win-vulkan-x64")
 
+    def test_nie_fuer_den_prozessor_der_baumaschine(self):
+        # GGML_NATIVE=ON (die Vorgabe) schnitt b1 auf den Runner zu: unter
+        # Linux mit AVX-512 -- "Illegal instruction" auf einem i5-13600KF,
+        # der keins hat (03.12.2026).
+        for variante in bau.VARIANTEN:
+            argumente = bau.cmake_argumente(variante)
+            self.assertIn("-DGGML_NATIVE=OFF", argumente, variante)
+            self.assertNotIn("-DGGML_NATIVE=ON", argumente, variante)
+
+    def test_x86_bringt_alle_cpu_varianten_mit(self):
+        # ggml waehlt beim Start die passende: AVX2/VNNI auf dem i5, AVX-512
+        # auf einem Zen 4 -- wie in den Releases von llama.cpp.
+        for variante in ("win-cpu-x64", "win-cuda12-x64", "linux-cpu-x64", "linux-cuda12-x64"):
+            argumente = bau.cmake_argumente(variante)
+            self.assertIn("-DGGML_BACKEND_DL=ON", argumente, variante)
+            self.assertIn("-DGGML_CPU_ALL_VARIANTS=ON", argumente, variante)
+
+    def test_mac_bleibt_ohne_ladbare_backends(self):
+        # Ohne -mcpu=native zielt Apples clang auf den M1; Metal rechnet.
+        argumente = bau.cmake_argumente("macos-arm64")
+        self.assertFalse([a for a in argumente if "BACKEND_DL" in a or "ALL_VARIANTS" in a])
+
 
 class TestPacken(unittest.TestCase):
     def setUp(self):
@@ -259,7 +297,7 @@ class TestPacken(unittest.TestCase):
     def test_beschreibung_neben_dem_paket(self):
         bau_ordner = _bauordner(self.wurzel, False)
         paket = bau.packen(bau_ordner, self.quelle, "linux-cuda12-x64", self.ziel)
-        self.assertEqual(os.path.basename(paket), "qwentts-2edb35f-linux-cuda12-x64.tar.gz")
+        self.assertEqual(os.path.basename(paket), "qwentts-2edb35f-b2-linux-cuda12-x64.tar.gz")
         with open(bau.beipack_pfad(paket), encoding="utf-8") as f:
             beipack = json.load(f)
         with open(paket, "rb") as f:
@@ -270,7 +308,7 @@ class TestPacken(unittest.TestCase):
         self.assertEqual(beipack["variante"], "linux-cuda12-x64")
         self.assertEqual(beipack["build"], bau.QUELLE_COMMIT)
         self.assertTrue(bau.beipack_pfad(paket).endswith(
-            "qwentts-2edb35f-linux-cuda12-x64.json"))
+            "qwentts-2edb35f-b2-linux-cuda12-x64.json"))
 
     def test_versionierte_bibliotheken_bleiben_verweise(self):
         # ggml setzt SOVERSION: libggml-base.so -> .so.0 -> .so.0.9.4. Als
@@ -290,6 +328,49 @@ class TestPacken(unittest.TestCase):
             self.assertTrue(tf.getmember("libggml-cuda.so.0").issym())
             self.assertTrue(tf.getmember("libggml-cuda.so.0.9.4").isfile())
 
+    def test_alle_cpu_varianten_kommen_ins_paket(self):
+        for variante, windows, muster in (("win-cpu-x64", True, "ggml-cpu-%s.dll"),
+                                          ("linux-cpu-x64", False, "libggml-cpu-%s.so")):
+            with self.subTest(variante=variante):
+                bau_ordner = _bauordner(os.path.join(self.wurzel, variante), windows)
+                namen = _namen(bau.packen(bau_ordner, self.quelle, variante, self.ziel))
+                for v in CPU_VARIANTEN:
+                    self.assertIn(muster % v, namen)
+
+    def test_x86_ohne_cpu_varianten_kein_paket(self):
+        # Fehlen sie, ist der Bau wieder auf eine CPU zugeschnitten -- oder
+        # tts-server findet gar keinen CPU-Teil.
+        for variante, windows in (("win-cuda12-x64", True), ("linux-cpu-x64", False)):
+            with self.subTest(variante=variante):
+                bau_ordner = _bauordner(os.path.join(self.wurzel, variante), windows,
+                                        cpu=("haswell",))
+                with self.assertRaises(RuntimeError):
+                    bau.packen(bau_ordner, self.quelle, variante, self.ziel)
+
+    def test_linux_paket_bringt_libgomp_und_ihre_lizenz(self):
+        # Auf einem schlanken Ubuntu Server fehlt libgomp1 (03.12.2026, WSL2).
+        bau_ordner = _bauordner(self.wurzel, False)
+        namen = _namen(bau.packen(bau_ordner, self.quelle, "linux-cuda12-x64", self.ziel))
+        self.assertIn("libgomp.so.1", namen)
+        self.assertIn("LICENSE-libgomp", namen)
+
+    def test_linux_ohne_libgomp_kein_paket(self):
+        bau_ordner = _bauordner(self.wurzel, False, gomp=False)
+        with self.assertRaises(RuntimeError):
+            bau.packen(bau_ordner, self.quelle, "linux-cpu-x64", self.ziel)
+
+    def test_mac_paket_ohne_cpu_varianten(self):
+        bau_ordner = _bauordner(self.wurzel, False, mac=True)
+        namen = _namen(bau.packen(bau_ordner, self.quelle, "macos-arm64", self.ziel))
+        self.assertIn("libggml-metal.dylib", namen)
+        self.assertNotIn("libgomp.so.1", namen)
+
+    def test_beipack_nennt_die_baunummer(self):
+        bau_ordner = _bauordner(self.wurzel, False)
+        paket = bau.packen(bau_ordner, self.quelle, "linux-cpu-x64", self.ziel)
+        with open(bau.beipack_pfad(paket), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["bau"], 2)
+
     def test_installieren_packt_in_den_zielordner(self):
         for variante, windows in (("linux-cpu-x64", False), ("win-cpu-x64", True)):
             with self.subTest(variante=variante):
@@ -299,6 +380,111 @@ class TestPacken(unittest.TestCase):
                 bau.installieren(paket, ziel)
                 endung = ".exe" if windows else ""
                 self.assertTrue(os.path.isfile(os.path.join(ziel, "tts-server" + endung)))
+
+
+READELF = """
+Dynamic section at offset 0x2d0 contains 30 entries:
+  Tag        Type                         Name/Value
+ 0x0000000000000001 (NEEDED)             Shared library: [libggml-base.so.0]
+ 0x0000000000000001 (NEEDED)             Shared library: [libgomp.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libstdc++.so.6]
+ 0x000000000000001d (RUNPATH)            Library runpath: [$ORIGIN]
+"""
+
+
+class TestAbhaengigkeiten(unittest.TestCase):
+    """Was ein Linux-Paket ausserhalb seiner selbst braucht. Die Startprobe
+    auf dem Runner fand libgomp nicht -- der hat sie vorinstalliert."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.ordner = self._tmp.name
+        for name in ("tts-server", "libggml-base.so.0", "libgomp.so.1"):
+            _schreiben(os.path.join(self.ordner, name))
+
+    def test_liest_needed_aus_readelf(self):
+        self.assertEqual(bau.needed_aus(READELF),
+                         ["libggml-base.so.0", "libgomp.so.1", "libstdc++.so.6"])
+
+    def test_paket_eigene_und_glibc_sind_erlaubt(self):
+        def needed(pfad):
+            return ["libggml-base.so.0", "libgomp.so.1", "libc.so.6", "libm.so.6",
+                    "libstdc++.so.6", "libgcc_s.so.1", "ld-linux-x86-64.so.2"]
+        self.assertEqual(bau.fremde_bibliotheken(self.ordner, "linux-cpu-x64", needed), [])
+
+    def test_fehlt_libgomp_im_paket_ist_sie_fremd(self):
+        os.remove(os.path.join(self.ordner, "libgomp.so.1"))
+        fremd = bau.fremde_bibliotheken(self.ordner, "linux-cpu-x64",
+                                        lambda pfad: ["libgomp.so.1"])
+        self.assertIn("libgomp.so.1", [lib for _datei, lib in fremd])
+
+    def test_cuda_laufzeit_nur_fuer_cuda_varianten(self):
+        cuda = ["libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12", "libcuda.so.1"]
+        self.assertEqual(bau.fremde_bibliotheken(self.ordner, "linux-cuda12-x64",
+                                                 lambda pfad: cuda), [])
+        self.assertTrue(bau.fremde_bibliotheken(self.ordner, "linux-cpu-x64",
+                                                lambda pfad: cuda))
+
+    def test_packen_bricht_bei_fremder_bibliothek_ab(self):
+        tmp = tempfile.mkdtemp(dir=self.ordner)
+        quelle = _quelle(tmp)
+        bau_ordner = _bauordner(tmp, False)
+        with self.assertRaises(RuntimeError):
+            bau.packen(bau_ordner, quelle, "linux-cpu-x64", os.path.join(tmp, "dist"),
+                       needed=lambda pfad: ["libvulkan.so.1"])
+
+    def test_keine_elf_datei_hat_keine_abhaengigkeiten(self):
+        self.assertEqual(bau.readelf_needed(os.path.join(self.ordner, "tts-server")), [])
+
+
+class TestVersionskennung(unittest.TestCase):
+    """qwentts.cpp schreibt ``git rev-parse --short HEAD`` aus quelle/ in die
+    Programme. quelle/ hat kein eigenes .git -- git stieg in DIESES Repo
+    hinauf, und tts-server meldete den Commit von Remi-AI-Services statt
+    2edb35f (lokaler Bau b2, 03.12.2026)."""
+
+    def setUp(self):
+        import shutil
+        import subprocess
+        if shutil.which("git") is None:
+            self.skipTest("git fehlt")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = self._tmp.name
+        self.quelle = os.path.join(self.repo, "qwentts", "quelle")
+        os.makedirs(self.quelle)
+        _schreiben(os.path.join(self.quelle, "CMakeLists.txt"))
+        git = ["git", "-C", self.repo, "-c", "user.name=probe", "-c", "user.email=probe@example.invalid"]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "probe"], check=True)
+
+    def _rev_parse(self, env):
+        import subprocess
+        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=self.quelle,
+                              env=env, capture_output=True, text=True).returncode
+
+    def test_ohne_grenze_findet_git_das_umgebende_repo(self):
+        # Gegenprobe: ohne die Grenze gibt es die Falle wirklich.
+        self.assertEqual(self._rev_parse(dict(os.environ)), 0)
+
+    def test_bau_umgebung_haelt_git_in_der_quelle(self):
+        self.assertNotEqual(self._rev_parse(bau.bau_umgebung(self.quelle)), 0)
+
+    def test_bauen_baut_mit_dieser_umgebung(self):
+        from unittest import mock
+        aufrufe = []
+        with mock.patch.object(bau, "_lauf",
+                               side_effect=lambda befehl, **kw: aufrufe.append((befehl, kw))):
+            bau.bauen(self.quelle, os.path.join(self.repo, "bau"), "macos-arm64")
+        self.assertEqual(len(aufrufe), 2)
+        for befehl, kw in aufrufe:
+            env = kw.get("env")
+            self.assertIsInstance(env, dict, befehl)
+            assert isinstance(env, dict)
+            self.assertEqual(env.get("GIT_CEILING_DIRECTORIES"),
+                             os.path.dirname(os.path.abspath(self.quelle)))
 
 
 class TestKommandozeile(unittest.TestCase):
@@ -317,7 +503,7 @@ class TestKommandozeile(unittest.TestCase):
         aus = io.StringIO()
         with contextlib.redirect_stdout(aus):
             self.assertEqual(bau.main(["--tag", "macos"]), 0)
-        self.assertEqual(aus.getvalue(), "qwentts-2edb35f-macos\n")
+        self.assertEqual(aus.getvalue(), "qwentts-2edb35f-b2-macos\n")
 
 
 if __name__ == "__main__":

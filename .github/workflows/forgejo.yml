@@ -62,8 +62,8 @@ jobs:
           fehler=0
           for tag in $tags; do
             echo "== $tag"
-            # Nur Dienst-Releases: <dienst>-<commit7>-<system>.
-            if ! [[ "$tag" =~ ^[a-z0-9]+-[0-9a-f]{7}-[a-z]+$ ]]; then
+            # Nur Dienst-Releases: <dienst>-<commit7>[-b<bau>]-<system>.
+            if ! [[ "$tag" =~ ^[a-z0-9]+-[0-9a-f]{7}(-b[0-9]+)?-[a-z]+$ ]]; then
               echo "kein Dienst-Tag, uebersprungen: $tag"; fehler=1; continue
             fi
             sha=$(git ls-remote origin "refs/tags/$tag" | cut -f1)

@@ -22,26 +22,44 @@ Issue #46), deshalb baut dieses Repo sie.
 
 | Release-Tag | Anhang | Backend |
 |---|---|---|
-| `qwentts-2edb35f-windows` | `qwentts-2edb35f-win-cuda12-x64.zip` | CUDA 12.8 |
-| | `qwentts-2edb35f-win-cpu-x64.zip` | CPU |
-| `qwentts-2edb35f-linux` | `qwentts-2edb35f-linux-cuda12-x64.tar.gz` | CUDA 12.8 |
-| | `qwentts-2edb35f-linux-cpu-x64.tar.gz` | CPU |
-| `qwentts-2edb35f-macos` | `qwentts-2edb35f-macos-arm64.tar.gz` | Metal (Apple Silicon) |
+| `qwentts-2edb35f-b2-windows` | `qwentts-2edb35f-b2-win-cuda12-x64.zip` | CUDA 12.8 |
+| | `qwentts-2edb35f-b2-win-cpu-x64.zip` | CPU |
+| `qwentts-2edb35f-b2-linux` | `qwentts-2edb35f-b2-linux-cuda12-x64.tar.gz` | CUDA 12.8 |
+| | `qwentts-2edb35f-b2-linux-cpu-x64.tar.gz` | CPU |
+| `qwentts-2edb35f-b2-macos` | `qwentts-2edb35f-b2-macos-arm64.tar.gz` | Metal (Apple Silicon) |
+
+**b2 nehmen, nicht den ersten Bau** (`qwentts-2edb35f-windows|linux|macos`,
+ohne Baunummer). Der war auf die CPU der Baumaschine zugeschnitten: Unter
+Linux bricht er auf jeder CPU ohne AVX-512 mit „Illegal instruction“ ab, also
+auch auf Intel-Desktop-Chips ab der 12. Generation. Außerdem fehlte unter
+Linux `libgomp`. Er bleibt veröffentlicht, weil ein Tag nie ersetzt wird.
 
 Die Tags erscheinen unter Releases, sobald der Workflow `qwentts` sie
 veröffentlicht hat.
 
+- **CPU (x86)**: gebaut mit `GGML_BACKEND_DL` und `GGML_CPU_ALL_VARIANTS`.
+  Jedes Windows- und Linux-Paket bringt den CPU-Teil von ggml in mehreren
+  Varianten mit (`ggml-cpu-x64` bis AVX-512, unter Linux auch AMX), und ggml
+  lädt beim Start die passende. Nichts ist auf die Baumaschine zugeschnitten
+  (`GGML_NATIVE=OFF`).
 - **CUDA**: Architekturen `61-real;75-virtual;80-virtual;86-real;89-real;120a-real`,
   also Pascal bis Blackwell. cudart und cuBLAS sind **nicht** im Paket. Es
   braucht eine CUDA-12-Laufzeit im Bibliothekspfad, unter Windows `cudart64_12`,
   `cublas64_12` und `cublasLt64_12`. Ein Weg dahin sind die pip-Pakete
-  `nvidia-cuda-runtime-cu12` und `nvidia-cublas-cu12`.
+  `nvidia-cuda-runtime-cu12` und `nvidia-cublas-cu12`. CUDA ist ein ladbares
+  Backend: Fehlt die Laufzeit, startet `tts-server` trotzdem, rechnet dann aber
+  auf der CPU. Was gilt, steht im Log (`found 1 CUDA devices`).
 - **Windows**-Pakete bringen die MSVC-Laufzeit mit (`msvcp140`, `vcomp140`,
   `vcruntime140`, `vcruntime140_1`).
 - **Linux** wird auf Ubuntu 22.04 gebaut (glibc 2.35). Die Bibliotheken werden
-  neben den Programmen gefunden (`RPATH $ORIGIN`).
+  neben den Programmen gefunden (`RPATH $ORIGIN`). Im Paket liegt
+  `libgomp.so.1` (die OpenMP-Laufzeit von GCC, GPLv3 mit GCC Runtime Library
+  Exception, Lizenz als `LICENSE-libgomp`), die einem schlanken Ubuntu Server
+  fehlt. Vom System brauchen die Pakete nur glibc und die C++-Laufzeit; das
+  prüft der Bau mit `readelf`.
 - **macOS** wird auf macOS 26 für arm64 gebaut und läuft ab macOS 14
-  (`CMAKE_OSX_DEPLOYMENT_TARGET=14.0`, `RPATH @loader_path`).
+  (`CMAKE_OSX_DEPLOYMENT_TARGET=14.0`, `RPATH @loader_path`), ab dem M1
+  (`GGML_NATIVE=OFF`).
   Intel-Macs werden nicht gebaut.
 - Keine Builds für Vulkan oder ROCm.
 
@@ -126,7 +144,8 @@ python qwentts/bau.py --variante linux-cpu-x64 --installieren probe      # Archi
 Dafür braucht es CMake, Ninja, einen C++17-Compiler und für CUDA das
 CUDA-12.8-Toolkit. Für einen neuen Upstream-Stand `QUELLE_COMMIT` und
 `GGML_COMMIT` in `bau.py` ändern und `python qwentts/bau.py --erneuern` laufen
-lassen (braucht git). Ein neuer Stand bekommt einen neuen Tag.
+lassen (braucht git). Ein neuer Stand bekommt einen neuen Tag. Ein neuer Bau
+desselben Stands erhöht `BAU` in `bau.py`.
 
 ## Lizenzen
 

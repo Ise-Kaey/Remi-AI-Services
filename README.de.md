@@ -31,20 +31,23 @@ Release also herunterladen und für sich allein betreiben.
 - 11 Sprachen, dazu Mandarin-Dialekte.
 - Pakete: Windows x64 mit CUDA 12.8 oder CPU, Linux x64 mit CUDA 12.8 oder CPU,
   macOS Apple Silicon mit Metal. Die CUDA-Builds reichen von Pascal (GTX 10xx)
-  bis Blackwell (RTX 50xx).
+  bis Blackwell (RTX 50xx). Unter x86 bringt jedes Paket alle CPU-Varianten
+  von ggml mit, beim Start wird die passende gewählt.
 
 Einzelheiten, Messwerte und bekannte Grenzen stehen in [qwentts/README.de.md](qwentts/README.de.md).
 
 ## Wie die Releases aufgebaut sind
 
 - **Ein Tag je Dienst, Quellstand und Betriebssystem**:
-  `<dienst>-<commit7>-<windows|linux|macos>`. Jeder Tag enthält alle Varianten
+  `<dienst>-<commit7>-b<bau>-<windows|linux|macos>`. Jeder Tag enthält alle Varianten
   seines Systems als Anhänge. Dazu kommen eine Datei `<tag>.sha256` (in der
   ersten Zeile die Gesamtsumme, darunter eine Zeile je Archiv) und neben jedem
   Archiv eine `.json`-Beschreibung.
 - **Ein veröffentlichter Tag wird nie ersetzt.** Die Builds sind nicht
   bitgleich, und wer eine Prüfsumme festhält, käme sonst nicht mehr durch. Ein
-  neuer Quellstand bekommt einen neuen Tag, die alten Tags bleiben.
+  neuer Quellstand bekommt einen neuen Tag, die alten Tags bleiben. Ein
+  besserer Bau desselben Quellstands bekommt die nächste Baunummer (`-b2`,
+  `-b3`); die ersten Builds tragen keine.
 - Jedes Archiv ist flach. Es enthält die Programme, ihre Bibliotheken, die
   Upstream-Lizenzen (`LICENSE-*`), eine `HINWEIS.txt` mit Quelle und Commit und
   `.manifest.json` (Größe und SHA-256 jeder Datei).

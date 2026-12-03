@@ -8,7 +8,7 @@
 # NUR VON HAND (Actions -> qwentts -> Run workflow). "system" waehlt, was
 # gebaut wird. Ohne "veroeffentlichen" bleiben die Archive Artefakte des
 # Laufs. Mit ihm bekommt jedes gebaute System sein Release
-# qwentts-<commit7>-windows|linux|macos -- als Vorabversion, nie "latest".
+# qwentts-<commit7>-b<bau>-windows|linux|macos -- als Vorabversion, nie "latest".
 #
 # CUDA 12.8: die Architekturliste reicht von Pascal bis Blackwell; cudart und
 # cuBLAS liegen NICHT im Paket (Remi AI bringt sie aus seinen pip-Paketen mit,
@@ -31,7 +31,7 @@ on:
         options: [alle, windows, linux, macos]
         default: alle
       veroeffentlichen:
-        description: Je System ein Release qwentts-<commit7>-<system> anlegen
+        description: Je System ein Release qwentts-<commit7>-b<bau>-<system> anlegen
         type: boolean
         default: false
 
@@ -237,7 +237,8 @@ jobs:
       # EIN STAND, EIN TAG, NIE ERSETZT. Die Builds sind nicht bitgleich; wer
       # die Pruefsummen festhaelt (Remi AI tut das), scheiterte nach einem
       # zweiten Lauf an jeder Installation. Ein neuer Stand heisst: neuer
-      # Commit in qwentts/bau.py, neuer Tag.
+      # Commit in qwentts/bau.py, neuer Tag; ein neuer Bau desselben Stands:
+      # BAU in qwentts/bau.py um eins hoeher.
       - name: Release anlegen
         run: |
           ls -l dist

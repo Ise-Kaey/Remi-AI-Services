@@ -29,19 +29,21 @@ its authors wrote it, so you can download a release and run it on its own.
 - 11 languages, plus Mandarin dialects.
 - Packages: Windows x64 with CUDA 12.8 or CPU, Linux x64 with CUDA 12.8 or CPU,
   macOS Apple Silicon with Metal. The CUDA builds cover Pascal (GTX 10xx)
-  through Blackwell (RTX 50xx).
+  through Blackwell (RTX 50xx). On x86 every package carries all CPU variants
+  of ggml, and the matching one is picked at start.
 
 Details, measurements and known limits are in [qwentts/README.md](qwentts/README.md).
 
 ## How releases work
 
 - **One tag per service, source version and operating system**:
-  `<service>-<commit7>-<windows|linux|macos>`. Each tag holds all variants for
+  `<service>-<commit7>-b<build>-<windows|linux|macos>`. Each tag holds all variants for
   that system as assets, a `<tag>.sha256` file (an overall checksum on the first
   line, then one line per archive), and a `.json` description next to each archive.
 - **A published tag is never replaced.** The builds are not bit-identical, and
   anyone who pins a checksum would break. A new source version gets a new tag,
-  and old tags stay.
+  and old tags stay. A better build of the same source version gets the next
+  build number (`-b2`, `-b3`); the first builds carry none.
 - Every archive is flat and contains the programs, their libraries, the
   upstream licenses (`LICENSE-*`), a `HINWEIS.txt` naming source and commit,
   and `.manifest.json` (size and SHA-256 of every file).
