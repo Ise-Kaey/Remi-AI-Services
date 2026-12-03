@@ -111,10 +111,13 @@ class TestQwenttsWorkflow(unittest.TestCase):
             self.assertTrue(variante.startswith("win-" if system == "windows" else system + "-"))
 
     def test_actions_auf_node_24(self):
+        # checkout erst ab v6.0.3 mit SHA-256-Repos (actions/checkout#2439):
+        # v5 legt ein SHA-1-Repo an und findet den 64-stelligen Commit nicht
+        # ("couldn't find remote ref", erster Lauf am 03.12.2026).
         for schritt in _alle_schritte(self.wf):
             uses = schritt.get("uses", "")
             if uses.startswith("actions/checkout"):
-                self.assertEqual(uses, "actions/checkout@v5")
+                self.assertEqual(uses, "actions/checkout@v7")
             if uses.startswith("actions/setup-python"):
                 self.assertEqual(uses, "actions/setup-python@v6")
 
@@ -164,6 +167,14 @@ class TestQwenttsWorkflow(unittest.TestCase):
         # Die Adresse der Instanz kommt nur aus dem Secret.
         hosts = set(re.findall(r"https://([A-Za-z0-9.-]+)", self.text))
         self.assertEqual(hosts - {"developer.download.nvidia.com"}, set())
+
+    def test_auch_der_testlauf_kann_sha256(self):
+        with open(os.path.join(WURZEL, ".github", "workflows", "tests.yml"),
+                  encoding="utf-8") as f:
+            tests = yaml.safe_load(f)
+        checkouts = [s["uses"] for job in tests["jobs"].values() for s in job["steps"]
+                     if s.get("uses", "").startswith("actions/checkout")]
+        self.assertEqual(checkouts, ["actions/checkout@v7"])
 
     def test_nie_ein_rollender_kanal(self):
         self.assertNotIn("stable", self.text)

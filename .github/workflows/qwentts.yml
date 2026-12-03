@@ -16,6 +16,9 @@
 # Linux auf ubuntu-22.04 wegen der aelteren glibc.
 #
 # KEIN ${{ }} IN run-ZEILEN: alles geht ueber env (tests/test_qwentts_workflow.py).
+#
+# checkout MINDESTENS v6.0.3: dieses Repo hat das Objektformat SHA-256, und
+# erst ab dort legt checkout das Repo passend an (actions/checkout#2439).
 
 name: qwentts
 
@@ -47,7 +50,7 @@ jobs:
     outputs:
       varianten: ${{ steps.matrix.outputs.varianten }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout: qwentts/bau.py
@@ -74,7 +77,7 @@ jobs:
       CUDA_WIN_URL: https://developer.download.nvidia.com/compute/cuda/12.8.0/network_installers/cuda_12.8.0_windows_network.exe
       CUDA_KEYRING_URL: https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -168,7 +171,7 @@ jobs:
       FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
     steps:
       # Fuer qwentts/bau.py, werkzeug/forgejo_release.py und git ls-remote.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
