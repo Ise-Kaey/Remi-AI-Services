@@ -1,0 +1,83 @@
+# Vorhandene Releases auf das Forgejo nachtragen -- Byte fuer Byte dieselben.
+#
+# qwentts.yml legt beim Veroeffentlichen auch das Forgejo-Release an. Was dort
+# fehlt (Releases von vor FORGEJO_AKTIV, ein Lauf mit unerreichbarem Forgejo),
+# holt dieser Workflow nach: er LAEDT die Anhaenge des GitHub-Release und gibt
+# sie an werkzeug/forgejo_release.py. Neu bauen ginge nicht -- die Builds sind
+# nicht bitgleich, und Remi AI haelt die Pruefsummen fest.
+#
+# NUR VON HAND (Actions -> forgejo -> Run workflow). "tag" leer: alle
+# Dienst-Releases. forgejo_release.py vergleicht selbst; was dort schon gleich
+# ist, bleibt unberuehrt -- ein zweiter Lauf schadet nicht.
+#
+# Voraussetzungen wie in qwentts.yml: Variable FORGEJO_AKTIV = "ja", Secrets
+# FORGEJO_URL und FORGEJO_TOKEN, ein Pull-Spiegel dieses Repos dort.
+#
+# KEIN ${{ }} IN run-ZEILEN: alles geht ueber env (tests/test_forgejo_workflow.py).
+
+name: forgejo
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release-Tag, z.B. qwentts-2edb35f-windows (leer = alle)
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: forgejo
+  cancel-in-progress: false
+
+jobs:
+  nachtragen:
+    if: vars.FORGEJO_AKTIV == 'ja'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG_WAHL: ${{ inputs.tag }}
+      FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
+      FORGEJO_URL: ${{ secrets.FORGEJO_URL }}
+      FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+    steps:
+      # Fuer werkzeug/forgejo_release.py und git ls-remote.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Nachtragen
+        run: |
+          if [ -z "$FORGEJO_URL" ]; then echo "Secret FORGEJO_URL fehlt"; exit 1; fi
+          if [ -n "$TAG_WAHL" ]; then
+            tags="$TAG_WAHL"
+          else
+            tags=$(gh release list --limit 200 --json tagName --jq '.[].tagName')
+          fi
+          fehler=0
+          for tag in $tags; do
+            echo "== $tag"
+            # Nur Dienst-Releases: <dienst>-<commit7>-<system>.
+            if ! [[ "$tag" =~ ^[a-z0-9]+-[0-9a-f]{7}-[a-z]+$ ]]; then
+              echo "kein Dienst-Tag, uebersprungen: $tag"; fehler=1; continue
+            fi
+            sha=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
+            if [ -z "$sha" ]; then echo "Tag $tag fehlt bei GitHub"; fehler=1; continue; fi
+            ablage="$RUNNER_TEMP/nachtragen/$tag"
+            rm -rf "$ablage"; mkdir -p "$ablage"
+            gh release download "$tag" --dir "$ablage" || { fehler=1; continue; }
+            ls -l "$ablage"
+            titel=$(gh release view "$tag" --json name --jq .name) || { fehler=1; continue; }
+            gh release view "$tag" --json body --jq .body > "$ablage.notes.md" || { fehler=1; continue; }
+            python3 werkzeug/forgejo_release.py \
+              --api "${FORGEJO_URL%/}/api/v1/repos/$FORGEJO_REPO" \
+              --tag "$tag" --sha "$sha" --titel "$titel" --notes "$ablage.notes.md" \
+              --github "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --summe "$tag.sha256" "$ablage"/* || fehler=1
+          done
+          exit "$fehler"

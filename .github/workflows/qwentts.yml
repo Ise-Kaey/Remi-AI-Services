@@ -251,7 +251,8 @@ jobs:
 
       # DIE ZWEITE QUELLE: an mit der Repository-Variable FORGEJO_AKTIV = "ja",
       # Adresse und Token als Secrets; dort muss ein Pull-Spiegel dieses Repos
-      # stehen. Ein Fehler hier haelt das GitHub-Release nicht auf.
+      # stehen. Ein Fehler hier haelt das GitHub-Release nicht auf; was
+      # liegen bleibt, traegt forgejo.yml aus dem GitHub-Release nach.
       - name: Forgejo
         if: vars.FORGEJO_AKTIV == 'ja'
         continue-on-error: true
