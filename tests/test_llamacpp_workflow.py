@@ -149,9 +149,10 @@ class TestLlamacppWorkflow(unittest.TestCase):
 
     def test_nur_die_werkzeugquellen_als_adresse(self):
         # Die Forgejo-Adresse kommt nur aus dem Secret; fest stehen nur die
-        # Quellen von CUDA und dem Vulkan-SDK.
+        # Quellen von CUDA, dem Vulkan-SDK und glslc unter Linux.
         hosts = set(re.findall(r"https://([A-Za-z0-9.-]+)", self.text))
-        self.assertEqual(hosts, {"developer.download.nvidia.com", "sdk.lunarg.com"})
+        self.assertEqual(hosts, {"developer.download.nvidia.com", "sdk.lunarg.com",
+                                 "github.com"})
 
 
 def _schritt(wf, job: str, name: str) -> dict:
@@ -217,9 +218,34 @@ class TestEigenerBau(unittest.TestCase):
         self.assertIn("Get-FileHash", win["run"])
         self.assertIn("$env:VULKAN_SHA256", win["run"])
         self.assertIn("glslc.exe", win["run"])
-        for paket in ("vulkan-headers", "vulkan-loader-devel", "glslc", "spirv-headers-devel"):
-            self.assertIn(paket, lin["run"])
+        self.assertIn("vulkan-loader-devel", lin["run"])
         self.assertIn("glslc --version", lin["run"])
+
+    def test_glslc_unter_linux_aus_festen_quellen(self):
+        # AlmaLinux 8 hat kein glslc-Paket, LunarGs Linux-SDK verlangt
+        # glibc 2.35: glslc wird im Container gebaut. Jede Quelle per Commit
+        # festgenagelt und nach dem Holen gegengeprueft; die Header aus
+        # SDK 1.4.313 wie unter Windows (die aus EL8 sind zu alt).
+        lin = _schritt(self.wf, "bauen", "Vulkan (Linux)")
+        env = lin["env"]
+        self.assertEqual(env["QUELLE"], "https://github.com")
+        erwartet = {
+            "SHADERC_COMMIT": "3362e24c42ab5bf7ad32c0fec64b0a0ddeb2fda1",
+            "GLSLANG_COMMIT": "697683e6b8871420d7d942b1a2fe233242ab5608",
+            "SPIRV_TOOLS_COMMIT": "a62abcb402009b9ca5975e6167c09f237f630e0e",
+            "SPIRV_HEADERS_COMMIT": "aa6cef192b8e693916eb713e7a9ccadf06062ceb",
+            "VULKAN_HEADERS_COMMIT": "409c16be502e39fe70dd6fe2d9ad4842ef2c9a53",
+        }
+        for name, commit in erwartet.items():
+            self.assertEqual(env[name], commit)
+            self.assertIn("$" + name, lin["run"])
+        self.assertIn("rev-parse HEAD", lin["run"])
+        self.assertIn("--target glslc_exe", lin["run"])
+        for aus in ("-DSHADERC_SKIP_TESTS=ON", "-DSPIRV_WERROR=OFF",
+                    "-DSHADERC_ENABLE_WERROR_COMPILE=OFF"):
+            self.assertIn(aus, lin["run"])
+        for paket in ("epel-release", "powertools", "spirv-headers-devel", "vulkan-headers "):
+            self.assertNotIn(paket, lin["run"])
 
     def test_ohne_vulkan_summe_kein_release(self):
         # Die Summe des Installers traegt der erste Lauf ins Log; ohne sie

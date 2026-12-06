@@ -132,7 +132,9 @@ python llamacpp/bau.py --startprobe build/probe --variante win-cpu --aus dist
 `--packen` is the own build: structure check, CMake run with Ninja, server
 archive and wheel. Needs CMake, Ninja and the compiler, the CUDA Toolkit 12.8
 for `cuda`, and `glslc` plus the SPIRV headers (Vulkan SDK) for Vulkan in
-`win-cpu`/`linux-cpu`.
+`win-cpu`/`linux-cpu`. The `manylinux_2_28` container has no `glslc`
+package; the workflow builds it there from shaderc, pinned by commit, together
+with the Vulkan and SPIRV headers of SDK 1.4.313.
 
 The structure check needs a C++ compiler (on Windows inside `vcvars64`).
 `--erneuern` fetches the source copies again (needs git).

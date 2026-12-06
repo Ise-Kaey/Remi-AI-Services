@@ -23,9 +23,9 @@
 # CUDA 12.8: Windows aus den Redist-Archiven (dieselben Teile und Summen wie
 # qwentts.yml), Linux aus NVIDIAs RHEL-8-Paketquelle. cudart und cuBLAS liegen
 # NICHT im Paket. Vulkan (CPU-Varianten, VULKAN_IN_CPU in bau.py): Windows aus
-# LunarGs SDK in fester Version (wie PrismMLs eigener Vulkan-Bau), Linux aus
-# den Paketquellen des Containers -- ggml-vulkan verlangt glslc und die
-# SPIRV-Header.
+# LunarGs SDK in fester Version (wie PrismMLs eigener Vulkan-Bau), Linux
+# baut glslc und legt die Header aus SDK 1.4.313 dazu, alles per Commit
+# festgenagelt -- ggml-vulkan verlangt glslc und die SPIRV-Header.
 #
 # Kein Rad verlaesst den Lauf ungeprueft: erst die Strukturpruefung (passt
 # die Bindung zu PrismMLs llama.h?), dann das Rad mit Unversehrtheitspruefung
@@ -257,15 +257,48 @@ jobs:
           "VULKAN_SDK=$sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "$sdk\Bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
-      # glslc (shaderc) und die SPIRV-Header aus den Paketquellen des
-      # Containers (AlmaLinux 8: EPEL und PowerTools dazu).
+      # AlmaLinux 8 hat kein glslc-Paket, und LunarGs Linux-SDK verlangt
+      # glibc 2.35 -- glslc wird hier gebaut (nur zum Bauen, nie im Paket).
+      # shaderc v2025.2 mit den Commits aus seiner DEPS-Datei (SPIRV-Tools und
+      # SPIRV-Headers = Tag vulkan-sdk-1.4.313.0), dazu die Vulkan-Header aus
+      # SDK 1.4.313 wie unter Windows: die aus EL8 sind zu alt fuer das, was
+      # ein neues glslc in ggml-vulkan freischaltet. Aus dnf nur der Loader.
+      # Ohne -Werror: GCC 14 warnt mehr, als diese Staende kennen.
       - name: Vulkan (Linux)
         if: matrix.vulkan && runner.os == 'Linux'
-        timeout-minutes: 15
+        timeout-minutes: 45
+        env:
+          QUELLE: https://github.com
+          SHADERC_COMMIT: 3362e24c42ab5bf7ad32c0fec64b0a0ddeb2fda1
+          GLSLANG_COMMIT: 697683e6b8871420d7d942b1a2fe233242ab5608
+          SPIRV_TOOLS_COMMIT: a62abcb402009b9ca5975e6167c09f237f630e0e
+          SPIRV_HEADERS_COMMIT: aa6cef192b8e693916eb713e7a9ccadf06062ceb
+          VULKAN_HEADERS_COMMIT: 409c16be502e39fe70dd6fe2d9ad4842ef2c9a53
         run: |
-          dnf install -y -q epel-release dnf-plugins-core
-          dnf config-manager --set-enabled powertools
-          dnf install -y -q vulkan-headers vulkan-loader-devel glslc spirv-headers-devel
+          dnf install -y -q vulkan-loader-devel git
+          holen() {
+            git init -q "$1"
+            git -C "$1" fetch -q --depth 1 "$QUELLE/$2.git" "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$3"
+          }
+          q="$RUNNER_TEMP/glslc"
+          holen "$q/vulkan-headers" KhronosGroup/Vulkan-Headers "$VULKAN_HEADERS_COMMIT"
+          holen "$q/shaderc" google/shaderc "$SHADERC_COMMIT"
+          holen "$q/shaderc/third_party/glslang" KhronosGroup/glslang "$GLSLANG_COMMIT"
+          holen "$q/shaderc/third_party/spirv-tools" KhronosGroup/SPIRV-Tools "$SPIRV_TOOLS_COMMIT"
+          holen "$q/shaderc/third_party/spirv-headers" KhronosGroup/SPIRV-Headers "$SPIRV_HEADERS_COMMIT"
+          cmake -S "$q/vulkan-headers" -B "$q/b-vulkan" -G Ninja -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --install "$q/b-vulkan"
+          cmake -S "$q/shaderc/third_party/spirv-headers" -B "$q/b-spirv" -G Ninja -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --install "$q/b-spirv"
+          cmake -S "$q/shaderc" -B "$q/b" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DSHADERC_SKIP_TESTS=ON -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+            -DSHADERC_SKIP_INSTALL=ON -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
+            -DSPIRV_WERROR=OFF -DSPIRV_SKIP_EXECUTABLES=ON -DENABLE_GLSLANG_BINARIES=OFF
+          cmake --build "$q/b" --target glslc_exe
+          install -m 0755 "$q/b/glslc/glslc" /usr/local/bin/glslc
+          grep -m1 "define VK_HEADER_VERSION " /usr/local/include/vulkan/vulkan_core.h
           glslc --version
 
       # vcvars64: Compiler, Ninja-Umgebung und VCToolsRedistDir, aus dem das
