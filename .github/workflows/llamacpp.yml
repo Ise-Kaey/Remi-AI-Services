@@ -1,22 +1,39 @@
-# llama-cpp-python-Raeder (und mit Schritt 2 den llama-server) aus PrismMLs
-# llama.cpp -- je System ein Release.
+# llama-server und das llama-cpp-python-Rad aus PrismMLs llama.cpp -- je
+# System ein Release.
 #
-# Stand, Varianten, Tags und Radnamen stehen in llamacpp/bau.py. Dieser
-# Workflow ruft nur das Skript -- lokal baut man genauso.
+# Stand, Varianten, Tags, Archiv- und Radnamen, Container und Vulkan je
+# Variante stehen in llamacpp/bau.py. Dieser Workflow ruft nur das Skript --
+# lokal baut man genauso.
 #
 # NUR VON HAND (Actions -> llamacpp -> Run workflow). "herkunft":
 #
 #   prism  Schritt 1: die Bibliotheken aus PrismMLs fertigen Release-Paketen,
 #          dazu die gepatchte Bindung. Messraeder (Bau 0) fuer die Messung auf
 #          echter Hardware -- bleiben Artefakte des Laufs, NIE ein Release.
-#   eigen  Schritt 2: eigener CMake-Bau (folgt).
+#   eigen  Schritt 2: EIN CMake-Lauf je Variante, Server-Archiv und Rad aus
+#          denselben Bibliotheken. Mit "veroeffentlichen" bekommt jedes
+#          gebaute System sein Release llamacpp-<commit7>-b<bau>-<system> --
+#          als Vorabversion, nie "latest".
+#
+# Linux baut im eigenen Bau im Container manylinux_2_28 (glibc 2.28): Paket
+# und Rad laufen ab Debian 11 / RHEL 8. Die Matrix traegt den Container; fuer
+# Windows, Mac und Schritt 1 ist er leer, der Job laeuft dann direkt auf dem
+# Runner.
+#
+# CUDA 12.8: Windows aus den Redist-Archiven (dieselben Teile und Summen wie
+# qwentts.yml), Linux aus NVIDIAs RHEL-8-Paketquelle. cudart und cuBLAS liegen
+# NICHT im Paket. Vulkan (CPU-Varianten, VULKAN_IN_CPU in bau.py): Windows aus
+# LunarGs SDK in fester Version (wie PrismMLs eigener Vulkan-Bau), Linux aus
+# den Paketquellen des Containers -- ggml-vulkan verlangt glslc und die
+# SPIRV-Header.
 #
 # Kein Rad verlaesst den Lauf ungeprueft: erst die Strukturpruefung (passt
 # die Bindung zu PrismMLs llama.h?), dann das Rad mit Unversehrtheitspruefung
 # (CRC, RECORD), dann die venv-Probe -- frische venv, pip install mit den
 # Abhaengigkeiten aus PyPI, Selbsttest der Vorgabewerte und, wo der Runner
 # rechnen kann, eine feste Frage an Bonsai-2-4B. CUDA und Vulkan haben auf den
-# Runnern keinen Treiber: dort nur Laden und Selbsttest.
+# Runnern keinen Treiber: dort nur Laden und Selbsttest. Der Server muss aus
+# dem ausgepackten Archiv starten und PrismMLs Stand melden (Startprobe).
 #
 # KEIN ${{ }} IN run-ZEILEN: alles geht ueber env (tests/test_llamacpp_workflow.py).
 #
@@ -74,9 +91,13 @@ jobs:
   bauen:
     needs: auswahl
     name: ${{ matrix.variante }}
-    # Linux auf ubuntu-22.04: PrismMLs Pakete brauchen glibc 2.34 (dort 2.35).
+    # Linux, Schritt 1, auf ubuntu-22.04: PrismMLs Pakete brauchen glibc 2.34
+    # (dort 2.35). Schritt 2 baut im Container aus der Matrix.
     runs-on: ${{ matrix.system == 'windows' && 'windows-2022' || matrix.system == 'linux' && 'ubuntu-22.04' || 'macos-26' }}
-    timeout-minutes: 60
+    container: ${{ matrix.container }}
+    # win-cuda braucht mit vier Kernen und sieben Architekturen gut zwei
+    # Stunden (qwentts: 95 von 193 Schritten nach 72 Minuten).
+    timeout-minutes: 240
     permissions:
       contents: read
     strategy:
@@ -85,19 +106,40 @@ jobs:
     env:
       VARIANTE: ${{ matrix.variante }}
       HERKUNFT: ${{ inputs.herkunft }}
+      CUDA_REDIST: https://developer.download.nvidia.com/compute/cuda/redist
+      CUDA_RHEL8_REPO: https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+      VULKAN_URL: https://sdk.lunarg.com/sdk/download
+      # PrismMLs eigener Vulkan-Bau (release-prism.yml) nimmt dieselbe Version.
+      VULKAN_VERSION: "1.4.313.2"
+      # LunarG veroeffentlicht keine Summen: der erste Lauf schreibt sie ins
+      # Log ("SHA256 vulkansdk-..."), sie gehoert dann HIER hinein. Ohne sie
+      # baut der Lauf, veroeffentlicht aber nicht.
+      VULKAN_SHA256: ""
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
+      # setup-python bringt Pythons fuer Ubuntu; im Container nimmt der Bau
+      # das Python des Abbilds.
       - uses: actions/setup-python@v6
+        if: matrix.container == ''
         with:
           python-version: "3.12"
+
+      - name: Python im Container
+        if: matrix.container != ''
+        run: |
+          echo "/opt/python/cp312-cp312/bin" >> "$GITHUB_PATH"
 
       # Die Strukturpruefung laedt die Bindung (llamacpp/strukturen.py,
       # BINDUNG_PAKETE).
       - name: Pakete der Bindung
         run: python -m pip install typing-extensions
+
+      - name: Ninja
+        if: inputs.herkunft == 'eigen'
+        run: python -m pip install ninja
 
       # vswhere MIT -requires: ohne waehlt es eine Visual-Studio-Ausgabe ohne
       # C++-Werkzeuge, und vcvars64.bat fehlt dort.
@@ -117,7 +159,7 @@ jobs:
       # --rad prueft die Strukturen noch einmal selbst (Pflicht vor jedem
       # Rad) und braucht deshalb auch hier den Compiler.
       - name: Rad packen (Windows)
-        if: runner.os == 'Windows'
+        if: inputs.herkunft == 'prism' && runner.os == 'Windows'
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
@@ -125,9 +167,131 @@ jobs:
           python llamacpp\bau.py --rad --herkunft %HERKUNFT% --variante %VARIANTE% --bau "%RUNNER_TEMP%\bau" --aus dist
 
       - name: Rad packen (Linux, Mac)
-        if: runner.os != 'Windows'
+        if: inputs.herkunft == 'prism' && runner.os != 'Windows'
         run: |
           python llamacpp/bau.py --rad --herkunft "$HERKUNFT" --variante "$VARIANTE" --bau "$RUNNER_TEMP/bau" --aus dist
+
+      # Redist-Archive statt Netzwerkinstaller: der hing in qwentts ohne jede
+      # Ausgabe. Dieselbe Auswahl wie qwentts.yml (llama.cpp:
+      # windows-setup-cuda); cuda_cccl bringt CUB/Thrust, das ggml-cuda
+      # einbindet. Versionen und Summen aus redistrib_12.8.0.json.
+      - name: CUDA 12.8 (Windows)
+        if: inputs.herkunft == 'eigen' && matrix.variante == 'win-cuda'
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $teile = @(
+            @{ n = "cuda_nvcc"; v = "12.8.61"; s = "d0158c4dd6565c0c9bca50d2e0bd5fd944d40333725a1c6875ef1840b719abfc" },
+            @{ n = "cuda_cudart"; v = "12.8.57"; s = "2c7aa62a195d79229d4381c8bd0174a30502cf3d8124c6e94ee50a7fc8a1e9f4" },
+            @{ n = "cuda_nvrtc"; v = "12.8.61"; s = "e43603b09f8a52d681ceb814c00b655af19da53692ab91671dabbf8071c8f93d" },
+            @{ n = "libcublas"; v = "12.8.3.14"; s = "a2f990cf61f0086d942632f2455727240baa9378c2e9fa2bdda56ef81f6cf8ad" },
+            @{ n = "cuda_nvtx"; v = "12.8.55"; s = "b7adc1e695e443d64f922367cbc5432871fac0cbcb05e04a196866695c5e7fc9" },
+            @{ n = "cuda_profiler_api"; v = "12.8.55"; s = "8a285933dcde9b0589efc750c2d8520d4f678def3194f348f9901c2f00d0f2a3" },
+            @{ n = "visual_studio_integration"; v = "12.8.55"; s = "c66aeee885db276b831265a7153fb31e77d7817fac0da6e8f6a328c3e700df1c" },
+            @{ n = "cuda_cccl"; v = "12.8.55"; s = "e218372c742d1ff2df9fbef82803e36c4fb05cffb51e9f123b380ad9c51e6965" }
+          )
+          $cuda = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
+          $ablage = Join-Path $env:RUNNER_TEMP "cuda_redist"
+          New-Item -ItemType Directory -Force $cuda, $ablage | Out-Null
+          # Ausdruecklich die Windows-Programme, nicht die aus Git fuer Windows.
+          $curl = Join-Path $env:SystemRoot "System32\curl.exe"
+          $tar = Join-Path $env:SystemRoot "System32\tar.exe"
+          foreach ($t in $teile) {
+            $name = "$($t.n)-windows-x86_64-$($t.v)-archive"
+            $zip = Join-Path $ablage "$name.zip"
+            Write-Host "== $name"
+            & $curl -sSfL --retry 3 --connect-timeout 30 -o $zip "$env:CUDA_REDIST/$($t.n)/windows-x86_64/$name.zip"
+            if ($LASTEXITCODE -ne 0) { throw "Laden von $name endete mit $LASTEXITCODE" }
+            $ist = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+            if ($ist -ne $t.s) { throw "Pruefsumme von $name passt nicht: $ist" }
+            & $tar -xf $zip -C $ablage
+            if ($LASTEXITCODE -ne 0) { throw "Auspacken von $name endete mit $LASTEXITCODE" }
+            xcopy "$ablage\$name\*" "$cuda\" /E /I /H /Y /Q
+            if ($LASTEXITCODE -ne 0) { throw "Kopieren von $name endete mit $LASTEXITCODE" }
+          }
+          if (-not (Test-Path "$cuda\bin\nvcc.exe")) { throw "nvcc fehlt nach dem Auspacken" }
+          & "$cuda\bin\nvcc.exe" --version
+          "CUDA_PATH=$cuda" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "CUDA_PATH_V12_8=$cuda" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "CUDACXX=$cuda\bin\nvcc.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "$cuda\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      # Im Container als root: kein sudo. Die Paketquelle bringt NVIDIAs
+      # Schluessel mit, dnf prueft jedes Paket dagegen.
+      - name: CUDA 12.8 (Linux)
+        if: inputs.herkunft == 'eigen' && matrix.variante == 'linux-cuda'
+        timeout-minutes: 30
+        run: |
+          curl -sSfL --retry 3 --connect-timeout 30 -o /etc/yum.repos.d/cuda-rhel8.repo "$CUDA_RHEL8_REPO"
+          dnf install -y -q cuda-toolkit-12-8
+          echo "/usr/local/cuda-12.8/bin" >> "$GITHUB_PATH"
+          echo "CUDACXX=/usr/local/cuda-12.8/bin/nvcc" >> "$GITHUB_ENV"
+          /usr/local/cuda-12.8/bin/nvcc --version
+
+      - name: Vulkan-SDK (Windows)
+        if: matrix.vulkan && runner.os == 'Windows'
+        timeout-minutes: 20
+        shell: pwsh
+        env:
+          VEROEFFENTLICHEN: ${{ inputs.veroeffentlichen }}
+        run: |
+          $curl = Join-Path $env:SystemRoot "System32\curl.exe"
+          $datei = "vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          $exe = Join-Path $env:RUNNER_TEMP $datei
+          & $curl -sSfL --retry 3 --connect-timeout 30 -o $exe "$env:VULKAN_URL/$env:VULKAN_VERSION/windows/$datei"
+          if ($LASTEXITCODE -ne 0) { throw "Laden von $datei endete mit $LASTEXITCODE" }
+          $ist = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
+          Write-Host "SHA256 ${datei}: $ist"
+          if ($env:VULKAN_SHA256) {
+            if ($ist -ne $env:VULKAN_SHA256) { throw "Pruefsumme von $datei passt nicht: $ist" }
+          } elseif ($env:VEROEFFENTLICHEN -eq 'true') {
+            throw "VULKAN_SHA256 fehlt in llamacpp.yml -- ohne festgehaltene Summe kein Release"
+          } else {
+            Write-Host "::warning::VULKAN_SHA256 fehlt in llamacpp.yml -- Summe aus dieser Zeile eintragen: $ist"
+          }
+          & $exe --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE -ne 0) { throw "Installation von $datei endete mit $LASTEXITCODE" }
+          $sdk = "C:\VulkanSDK\$env:VULKAN_VERSION"
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw "glslc.exe fehlt in $sdk" }
+          & "$sdk\Bin\glslc.exe" --version
+          "VULKAN_SDK=$sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "$sdk\Bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      # glslc (shaderc) und die SPIRV-Header aus den Paketquellen des
+      # Containers (AlmaLinux 8: EPEL und PowerTools dazu).
+      - name: Vulkan (Linux)
+        if: matrix.vulkan && runner.os == 'Linux'
+        timeout-minutes: 15
+        run: |
+          dnf install -y -q epel-release dnf-plugins-core
+          dnf config-manager --set-enabled powertools
+          dnf install -y -q vulkan-headers vulkan-loader-devel glslc spirv-headers-devel
+          glslc --version
+
+      # vcvars64: Compiler, Ninja-Umgebung und VCToolsRedistDir, aus dem das
+      # Skript die MSVC-Laufzeit ins Paket legt. --packen prueft vorher die
+      # Strukturen (Pflicht vor jedem Rad).
+      - name: Bauen und packen (Windows)
+        if: inputs.herkunft == 'eigen' && runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat"
+          python llamacpp\bau.py --packen --variante %VARIANTE% --bau "%RUNNER_TEMP%\bau" --aus dist
+
+      - name: Bauen und packen (Linux, Mac)
+        if: inputs.herkunft == 'eigen' && runner.os != 'Windows'
+        run: |
+          python llamacpp/bau.py --packen --variante "$VARIANTE" --bau "$RUNNER_TEMP/bau" --aus dist
+
+      # Aus dem AUSGEPACKTEN Archiv: findet llama-server seine Bibliotheken
+      # neben sich, und meldet er PrismMLs Stand? Nicht cuda -- der Runner hat
+      # keinen Grafiktreiber, ggml-cuda laedt dort nicht.
+      - name: Startprobe
+        if: inputs.herkunft == 'eigen' && !contains(matrix.variante, 'cuda')
+        shell: bash
+        run: |
+          python llamacpp/bau.py --variante "$VARIANTE" --startprobe "$RUNNER_TEMP/probe" --aus dist
 
       # Der Schluessel traegt die Summe: ein anderes Modell, ein anderer Cache.
       - uses: actions/cache@v6
@@ -162,20 +326,102 @@ jobs:
           name: ${{ matrix.variante }}
           path: |
             dist/llama_cpp_python-*
+            dist/llamacpp-*
             dist/*.sha256
           if-no-files-found: error
 
   # Nur der eigene Bau wird veroeffentlicht; die Messraeder aus PrismMLs
-  # Paketen nie. Die Schritte folgen mit dem eigenen Bau (Schritt 2).
+  # Paketen nie. Erst wenn ALLE gewaehlten Varianten gebaut sind: ein
+  # Release, dem eine Variante seines Systems fehlt, liesse genau diese
+  # Installationen scheitern.
   veroeffentlichen:
     needs: bauen
     if: inputs.veroeffentlichen && inputs.herkunft == 'eigen'
+    name: Release ${{ matrix.system }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(inputs.system == 'alle' && '["windows","linux","macos"]' || format('["{0}"]', inputs.system)) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SYSTEM: ${{ matrix.system }}
+      ZIEL_COMMIT: ${{ github.sha }}
+      FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
     steps:
-      - name: Noch nicht gebaut
+      # Fuer llamacpp/bau.py, werkzeug/forgejo_release.py und git ls-remote.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Tag
         run: |
-          echo "Veroeffentlichen kommt mit dem eigenen Bau (Schritt 2)."
-          exit 1
+          echo "TAG=$(python3 llamacpp/bau.py --tag "$SYSTEM")" >> "$GITHUB_ENV"
+
+      # Die Artefakte heissen wie die Varianten: win-*, linux-*, macos-*.
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: ${{ matrix.system == 'windows' && 'win' || matrix.system }}-*
+          merge-multiple: true
+
+      # EINE Summe ueber alle Archive und Raeder des Systems: ihr erstes Wort
+      # vertritt den Inhalt des Release -- daran erkennt forgejo_release.py,
+      # dass nichts Neues kam. Darunter die Summe jeder Datei.
+      - name: Gesamtsumme
+        run: |
+          cd dist
+          # Windows packt nur .zip, der Rest nur .tar.gz: ein leeres Muster
+          # darf nicht als Dateiname bei sha256sum ankommen.
+          shopt -s nullglob
+          archive=(llamacpp-*.zip llamacpp-*.tar.gz)
+          raeder=(llama_cpp_python-*.whl)
+          if [ "${#archive[@]}" -eq 0 ]; then echo "keine Archive fuer $SYSTEM"; exit 1; fi
+          if [ "${#raeder[@]}" -eq 0 ]; then echo "keine Raeder fuer $SYSTEM"; exit 1; fi
+          sha256sum "${archive[@]}" "${raeder[@]}" | sort -k2 > "$TAG.inhalt"
+          cat "$TAG.inhalt"
+          echo "$(sha256sum "$TAG.inhalt" | cut -d' ' -f1)  $TAG" > "$TAG.sha256"
+          cat "$TAG.inhalt" >> "$TAG.sha256"
+          rm "$TAG.inhalt"
+
+      # EIN STAND, EIN TAG, NIE ERSETZT. Die Bauten sind nicht bitgleich; wer
+      # die Pruefsummen festhaelt (Remi AI tut das), scheiterte nach einem
+      # zweiten Lauf an jeder Installation. Ein neuer Stand heisst: neuer
+      # Commit in llamacpp/bau.py, neuer Tag; ein neuer Bau desselben Stands:
+      # BAU in llamacpp/bau.py um eins hoeher.
+      - name: Release anlegen
+        run: |
+          ls -l dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG gibt es schon -- ein veroeffentlichter Stand wird nicht ersetzt."
+            exit 1
+          fi
+          gh release create "$TAG" dist/* --prerelease --latest=false \
+            --target "$ZIEL_COMMIT" --title "llamacpp $TAG" \
+            --notes "llama-server und das llama-cpp-python-Rad aus PrismMLs llama.cpp ($SYSTEM), aus EINEM Bau je Variante: llamacpp/quelle/ und llamacpp/bindung/ dieses Repos. Varianten, Urheber und Lizenzen: llamacpp/README.md; Lizenzen und Quelle in jedem Archiv (LICENSE-*, HINWEIS.txt) und in jedem Rad (llama_cpp/lib/)."
+
+      # DIE ZWEITE QUELLE: an mit der Repository-Variable FORGEJO_AKTIV = "ja",
+      # Adresse und Token als Secrets; dort muss ein Pull-Spiegel dieses Repos
+      # stehen. Ein Fehler hier haelt das GitHub-Release nicht auf; was
+      # liegen bleibt, traegt forgejo.yml aus dem GitHub-Release nach.
+      - name: Forgejo
+        if: vars.FORGEJO_AKTIV == 'ja'
+        continue-on-error: true
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJO_URL: ${{ secrets.FORGEJO_URL }}
+        run: |
+          if [ -z "$FORGEJO_URL" ]; then echo "Secret FORGEJO_URL fehlt"; exit 1; fi
+          sha=$(git ls-remote origin "refs/tags/$TAG" | cut -f1)
+          if [ -z "$sha" ]; then echo "Tag $TAG fehlt bei GitHub"; exit 1; fi
+          titel=$(gh release view "$TAG" --json name --jq .name)
+          gh release view "$TAG" --json body --jq .body > forgejo_notes.md
+          python3 werkzeug/forgejo_release.py \
+            --api "${FORGEJO_URL%/}/api/v1/repos/$FORGEJO_REPO" \
+            --tag "$TAG" --sha "$sha" --titel "$titel" --notes forgejo_notes.md \
+            --github "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --summe "$TAG.sha256" dist/*

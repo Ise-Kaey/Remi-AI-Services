@@ -147,10 +147,155 @@ class TestLlamacppWorkflow(unittest.TestCase):
         self.assertIn("dist/llama_cpp_python-*", hoch["with"]["path"])
         self.assertEqual(hoch["with"]["if-no-files-found"], "error")
 
-    def test_keine_fremde_adresse_im_klon(self):
-        # Die Forgejo-Adresse kommt nur aus dem Secret.
+    def test_nur_die_werkzeugquellen_als_adresse(self):
+        # Die Forgejo-Adresse kommt nur aus dem Secret; fest stehen nur die
+        # Quellen von CUDA und dem Vulkan-SDK.
         hosts = set(re.findall(r"https://([A-Za-z0-9.-]+)", self.text))
-        self.assertEqual(hosts, set())
+        self.assertEqual(hosts, {"developer.download.nvidia.com", "sdk.lunarg.com"})
+
+
+def _schritt(wf, job: str, name: str) -> dict:
+    return next(s for s in wf["jobs"][job]["steps"] if s.get("name") == name)
+
+
+def _teile(text: str) -> list:
+    return re.findall(r"@\{ n = .*\}", text)
+
+
+class TestEigenerBau(unittest.TestCase):
+    """Schritt 2: eigener CMake-Lauf, Linux im Container, CUDA und Vulkan
+    aus festen Quellen, Server-Archiv und Rad je System in EIN Release."""
+
+    def setUp(self):
+        self.wf = _laden_wf()
+        self.job = self.wf["jobs"]["bauen"]
+        with open(os.path.join(WURZEL, ".github", "workflows", "qwentts.yml"),
+                  encoding="utf-8") as f:
+            self.qwentts = yaml.safe_load(f)
+
+    def test_linux_im_manylinux_2_28_container(self):
+        # Container und Vulkan liest die Matrix aus bau.py; leer = Runner.
+        self.assertEqual(self.job["container"], "${{ matrix.container }}")
+        self.assertIn("timeout-minutes", self.job)
+        self.assertEqual(int(self.job["timeout-minutes"]), 240)
+        # setup-python bringt Ubuntu-Pythons -- im Container nimmt der Bau
+        # das Python des Abbilds.
+        py = next(s for s in self.job["steps"]
+                  if s.get("uses", "").startswith("actions/setup-python"))
+        self.assertEqual(py["if"], "matrix.container == ''")
+        im = _schritt(self.wf, "bauen", "Python im Container")
+        self.assertEqual(im["if"], "matrix.container != ''")
+        self.assertIn("/opt/python/cp312-cp312/bin", im["run"])
+
+    def test_cuda_windows_aus_redist_archiven(self):
+        s = _schritt(self.wf, "bauen", "CUDA 12.8 (Windows)")
+        self.assertIn("inputs.herkunft == 'eigen'", s["if"])
+        self.assertIn("matrix.variante == 'win-cuda'", s["if"])
+        vorbild = _schritt(self.qwentts, "bauen", "CUDA 12.8 (Windows)")
+        self.assertEqual(_teile(s["run"]), _teile(vorbild["run"]))
+        self.assertEqual(len(_teile(s["run"])), 8)
+        self.assertIn("Get-FileHash", s["run"])
+
+    def test_cuda_linux_12_8_im_container(self):
+        s = _schritt(self.wf, "bauen", "CUDA 12.8 (Linux)")
+        self.assertIn("inputs.herkunft == 'eigen'", s["if"])
+        self.assertIn("matrix.variante == 'linux-cuda'", s["if"])
+        self.assertIn("cuda-toolkit-12-8", s["run"])
+        self.assertIn("dnf", s["run"])
+        self.assertNotIn("sudo", s["run"])
+        self.assertIn("/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo",
+                      self.job["env"]["CUDA_RHEL8_REPO"])
+
+    def test_vulkan_sdk_nur_wenn_gewollt(self):
+        win = _schritt(self.wf, "bauen", "Vulkan-SDK (Windows)")
+        lin = _schritt(self.wf, "bauen", "Vulkan (Linux)")
+        self.assertEqual(win["if"], "matrix.vulkan && runner.os == 'Windows'")
+        self.assertEqual(lin["if"], "matrix.vulkan && runner.os == 'Linux'")
+        # LunarG mit fester Version (wie PrismMLs eigener Vulkan-Bau) und
+        # eigener Summe; glslc muss danach da sein (ggml-vulkan verlangt es).
+        self.assertEqual(self.job["env"]["VULKAN_VERSION"], "1.4.313.2")
+        self.assertIn("Get-FileHash", win["run"])
+        self.assertIn("$env:VULKAN_SHA256", win["run"])
+        self.assertIn("glslc.exe", win["run"])
+        for paket in ("vulkan-headers", "vulkan-loader-devel", "glslc", "spirv-headers-devel"):
+            self.assertIn(paket, lin["run"])
+        self.assertIn("glslc --version", lin["run"])
+
+    def test_ohne_vulkan_summe_kein_release(self):
+        # Die Summe des Installers traegt der erste Lauf ins Log; ohne sie
+        # baut der Lauf, veroeffentlicht aber nicht.
+        win = _schritt(self.wf, "bauen", "Vulkan-SDK (Windows)")
+        self.assertEqual(win["env"]["VEROEFFENTLICHEN"], "${{ inputs.veroeffentlichen }}")
+        self.assertIn("$env:VEROEFFENTLICHEN -eq 'true'", win["run"])
+
+    def test_vulkan_vor_dem_bau(self):
+        namen = _namen(self.wf, "bauen")
+        for vor in ("CUDA 12.8 (Windows)", "Vulkan-SDK (Windows)"):
+            self.assertLess(namen.index(vor), namen.index("Bauen und packen (Windows)"))
+        for vor in ("CUDA 12.8 (Linux)", "Vulkan (Linux)"):
+            self.assertLess(namen.index(vor), namen.index("Bauen und packen (Linux, Mac)"))
+
+    def test_eigener_bau_packt_und_probt(self):
+        win = _schritt(self.wf, "bauen", "Bauen und packen (Windows)")
+        rest = _schritt(self.wf, "bauen", "Bauen und packen (Linux, Mac)")
+        for s in (win, rest):
+            self.assertIn("inputs.herkunft == 'eigen'", s["if"])
+            self.assertIn("--packen", s["run"])
+            self.assertIn("--aus dist", s["run"])
+        self.assertIn("-requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64", win["run"])
+        # Die Messraeder packt nur Schritt 1.
+        for name in ("Rad packen (Windows)", "Rad packen (Linux, Mac)"):
+            self.assertIn("inputs.herkunft == 'prism'", _schritt(self.wf, "bauen", name)["if"])
+        probe = _schritt(self.wf, "bauen", "Startprobe")
+        self.assertIn("inputs.herkunft == 'eigen'", probe["if"])
+        self.assertIn("!contains(matrix.variante, 'cuda')", probe["if"])
+        self.assertIn("--startprobe", probe["run"])
+        namen = _namen(self.wf, "bauen")
+        self.assertLess(namen.index("Bauen und packen (Linux, Mac)"), namen.index("Startprobe"))
+        self.assertLess(namen.index("Startprobe"), namen.index("actions/upload-artifact@v7"))
+        ninja = _schritt(self.wf, "bauen", "Ninja")
+        self.assertIn("inputs.herkunft == 'eigen'", ninja["if"])
+
+    def test_hochladen_auch_die_archive(self):
+        hoch = next(s for s in self.job["steps"]
+                    if s.get("uses", "").startswith("actions/upload-artifact"))
+        self.assertIn("dist/llamacpp-*", hoch["with"]["path"])
+
+    def test_veroeffentlichen_je_system_mit_tag_aus_dem_skript(self):
+        job = self.wf["jobs"]["veroeffentlichen"]
+        self.assertEqual(job["strategy"]["matrix"]["system"],
+                         self.qwentts["jobs"]["veroeffentlichen"]["strategy"]["matrix"]["system"])
+        self.assertIn('llamacpp/bau.py --tag "$SYSTEM"', _schritt(self.wf, "veroeffentlichen",
+                                                                   "Tag")["run"])
+        lade = next(s for s in job["steps"]
+                    if s.get("uses", "").startswith("actions/download-artifact"))
+        self.assertIs(lade["with"]["merge-multiple"], True)
+
+    def test_ein_veroeffentlichter_stand_wird_nie_ueberschrieben(self):
+        lauf = _schritt(self.wf, "veroeffentlichen", "Release anlegen")["run"]
+        pruefen = lauf.index('gh release view "$TAG"')
+        anlegen = lauf.index("gh release create")
+        self.assertLess(pruefen, anlegen)
+        self.assertIn("exit 1", lauf[pruefen:anlegen])
+        self.assertIn("--prerelease --latest=false", lauf)
+        self.assertIn('--title "llamacpp $TAG"', lauf)
+
+    def test_gesamtsumme_ueber_archive_und_raeder(self):
+        lauf = _schritt(self.wf, "veroeffentlichen", "Gesamtsumme")["run"]
+        self.assertIn("shopt -s nullglob", lauf)
+        for muster in ("llamacpp-*.zip", "llamacpp-*.tar.gz", "llama_cpp_python-*.whl"):
+            self.assertIn(muster, lauf)
+        self.assertIn('"$TAG.sha256"', lauf)
+
+    def test_forgejo_hinter_variable_und_nie_blockierend(self):
+        s = _schritt(self.wf, "veroeffentlichen", "Forgejo")
+        self.assertEqual(s["if"], "vars.FORGEJO_AKTIV == 'ja'")
+        self.assertIs(s["continue-on-error"], True)
+        self.assertEqual(s["env"]["FORGEJO_URL"], "${{ secrets.FORGEJO_URL }}")
+        self.assertEqual(s["env"]["FORGEJO_TOKEN"], "${{ secrets.FORGEJO_TOKEN }}")
+        self.assertIn('--summe "$TAG.sha256"', s["run"])
+        self.assertEqual(self.wf["jobs"]["veroeffentlichen"]["env"]["FORGEJO_REPO"],
+                         self.qwentts["jobs"]["veroeffentlichen"]["env"]["FORGEJO_REPO"])
 
 
 def _installiert(schritte) -> str:

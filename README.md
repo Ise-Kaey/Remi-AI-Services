@@ -16,7 +16,7 @@ One exception: the Python binding of **llamacpp** carries one documented patch
 | Service | What it is | Upstream | Source here | Releases |
 |---|---|---|---|---|
 | [qwentts](qwentts/README.md) | `tts-server` and `qwen-tts`: local Qwen3-TTS text-to-speech with an OpenAI-compatible HTTP API, voice cloning and voice design | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
-| [llamacpp](llamacpp/README.md) | llama-cpp-python wheel with PrismML's llama.cpp (Bonsai types PQ2_0 and others); `llama-server` from the same build follows | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | none yet (step 1: measurement wheels) |
+| [llamacpp](llamacpp/README.md) | llama-cpp-python wheel with PrismML's llama.cpp (Bonsai types PQ2_0 and others) and `llama-server` from the same build | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | none yet (step 1: measurement wheels) |
 
 ### What the binaries can do
 

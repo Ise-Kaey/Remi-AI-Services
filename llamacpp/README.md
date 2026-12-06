@@ -9,7 +9,8 @@ types of the Bonsai models (PQ2_0, PTQ1_0, PQ1_0) correctly. Upstream llama.cpp
 either does not know them or loads them and produces word salad without a
 warning.
 
-The `llama-server` from the same build will follow with step 2 below.
+The own build (step 2) delivers `llama-server` and the wheel for each variant
+from ONE CMake run: both carry byte-identical libraries.
 
 ## Status
 
@@ -23,11 +24,21 @@ The `llama-server` from the same build will follow with step 2 below.
 | Variant | Computes on | Wheel platform |
 |---|---|---|
 | `win-cuda` | NVIDIA (CUDA 12.x), CPU | `win_amd64` |
-| `win-cpu` | CPU (all x86 variants, the matching one is picked at start) | `win_amd64` |
-| `linux-cuda` | NVIDIA (CUDA 12.8), CPU | `manylinux_2_34_x86_64` (step 1) |
-| `linux-cpu` | CPU | `manylinux_2_34_x86_64` (step 1) |
+| `win-cpu` | CPU (all x86 variants, the matching one is picked at start), Vulkan | `win_amd64` |
+| `linux-cuda` | NVIDIA (CUDA 12.8), CPU | `manylinux_2_28_x86_64` (step 1: `manylinux_2_34`) |
+| `linux-cpu` | CPU, Vulkan | `manylinux_2_28_x86_64` (step 1: `manylinux_2_34`) |
 | `macos-arm64` | Metal, CPU | `macosx_14_0_arm64` |
-| `win-vulkan`, `linux-vulkan` | Vulkan, step 1 only: decides whether Vulkan goes into the CPU variants | as above |
+| `win-vulkan`, `linux-vulkan` | Vulkan, step 1 only: measurement wheels that put Vulkan into the CPU variants | as above |
+
+Vulkan in the CPU variants: ggml loads the backend only when a Vulkan driver
+is present; otherwise the CPU computes. Measured on an NVIDIA card
+(win-vulkan, 20 of 20 correct).
+
+Server archive: `llamacpp-<commit7>-b<bau>-<variant>.zip` (Windows) or
+`.tar.gz`, flat: `llama-server`, the libraries (the same as in the wheel, plus
+`llama-common` and `llama-server-impl`), the MSVC runtime on Windows,
+`libgomp` on Linux, `LICENSE-*`, `HINWEIS.txt` and `.manifest.json` with the
+checksum of every file. No symbolic links.
 
 Wheel name: `llama_cpp_python-0.3.38+prism.b12303.ba8becb.<kind>.b<build>-py3-none-<platform>.whl`,
 `<kind>` is `cu124`/`cu128`, `cpu`, `vulkan` or `metal`. The Python tag is
@@ -59,8 +70,8 @@ the model then runs on the CPU. `llama_cpp.llama_supports_gpu_offload()`
 tells whether a GPU is in use.
 
 Minimum systems: Windows 10 x64 with the Microsoft Visual C++ 2015-2022
-runtime; Linux x64 with glibc 2.34 (step 1, PrismML's packages; the own build
-targets 2.28); macOS 14 on Apple Silicon. CUDA needs an NVIDIA driver for
+runtime; Linux x64 with glibc 2.28 (Debian 11, RHEL 8; the build runs in the
+`manylinux_2_28` container, step 1 needed 2.34); macOS 14 on Apple Silicon. CUDA needs an NVIDIA driver for
 CUDA 12.
 
 ## What the build checks
@@ -81,6 +92,11 @@ No wheel leaves the build unchecked:
    binding, and (where the runner can compute) a fixed question to
    Ternary-Bonsai-2-4B (PQ2_0) that must be answered correctly. "Loading is
    not computing."
+4. **Start probe** (own build): the server archive is unpacked,
+   `llama-server --version` must start and report PrismML's state
+   (`build 12303, commit ba8becb`). On Linux no library may require more
+   than glibc 2.28 or take anything from the system except glibc, the C++
+   runtime, CUDA (cuda) and libvulkan (cpu).
 
 ## Changes to the binding
 
@@ -109,7 +125,14 @@ it to PrismML's `llama.h`:
 python llamacpp/bau.py --strukturen --bau build/pruef
 python llamacpp/bau.py --rad --herkunft prism --variante win-cpu --lib <folder with llama.dll> --aus dist
 python llamacpp/bau.py --venv-probe dist/llama_cpp_python-...whl --modell Ternary-Bonsai-2-4B-PQ2_0.gguf
+python llamacpp/bau.py --packen --variante win-cpu --bau build/win-cpu --aus dist
+python llamacpp/bau.py --startprobe build/probe --variante win-cpu --aus dist
 ```
+
+`--packen` is the own build: structure check, CMake run with Ninja, server
+archive and wheel. Needs CMake, Ninja and the compiler, the CUDA Toolkit 12.8
+for `cuda`, and `glslc` plus the SPIRV headers (Vulkan SDK) for Vulkan in
+`win-cpu`/`linux-cpu`.
 
 The structure check needs a C++ compiler (on Windows inside `vcvars64`).
 `--erneuern` fetches the source copies again (needs git).

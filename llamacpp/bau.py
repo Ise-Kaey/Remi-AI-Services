@@ -17,6 +17,7 @@ Zwei Herkuenfte der Bibliotheken:
 
     python llamacpp/bau.py --matrix windows --herkunft prism   (fuer die CI)
     python llamacpp/bau.py --tag linux
+    python llamacpp/bau.py --packen --variante win-cpu --bau B --aus dist   (eigener Bau)
     python llamacpp/bau.py --erneuern     (Quellkopien neu holen; braucht git)
 
 DER VERTRAG MIT DEN NUTZERN DER PAKETE: Tag ``llamacpp-<commit7>-b<bau>-<system>``,
@@ -29,6 +30,7 @@ Nur Standardbibliothek.
 """
 import argparse
 import datetime
+import glob
 import hashlib
 import json
 import os
@@ -140,9 +142,16 @@ CUDA_ARCHITEKTUREN = "61-real;75-real;75-virtual;80-virtual;86-real;89-real;120a
 #: Die aelteste macOS-Version, auf der Paket und Rad laufen sollen.
 MACOS_ZIEL = "14.0"
 
-#: Vulkan in den CPU-Varianten -- erst nach der Messung mit den
-#: Schritt-1-Raedern ("laden ist nicht rechnen").
-VULKAN_IN_CPU = False
+#: Vulkan in den CPU-Varianten. Freigegeben nach der Messung mit den
+#: Schritt-1-Raedern ("laden ist nicht rechnen"): win-vulkan auf einer
+#: NVIDIA-Karte rechnet PQ2_0 richtig (20/20, 06.12.2026). Ohne
+#: Vulkan-Treiber laedt das Backend nicht, und die CPU rechnet.
+VULKAN_IN_CPU = True
+
+#: Der eigene Linux-Bau laeuft in diesem Container: AlmaLinux 8 mit glibc
+#: 2.28 und einer neueren GCC, deren C++-Laufzeit statisch dazukommt -- so
+#: laufen Paket und Rad ab Debian 11 / RHEL 8 (LINUX_GLIBC_MAX).
+CONTAINER_LINUX = "quay.io/pypa/manylinux_2_28_x86_64"
 
 #: Die Plattform-Teile der Raeder. Linux: PrismMLs Pakete brauchen glibc
 #: 2.34; der eigene Bau laeuft im manylinux_2_28-Container.
@@ -199,6 +208,27 @@ LAUFZEIT_WINDOWS = MSVC_DLLS + ("libomp.dll",)
 
 #: Linux: OpenMP der CPU-Bibliotheken, liegt es im Bauordner.
 GOMP = "libgomp.so.1"
+GOMP_LIZENZ = "LICENSE-libgomp"
+
+#: Wo das Bausystem die Lizenz von libgomp ablegt: Ubuntu unter
+#: /usr/share/doc/<paket>/copyright, der manylinux-Container (AlmaLinux 8)
+#: unter /usr/share/licenses/. Die erste vorhandene gilt.
+GOMP_LIZENZ_QUELLEN = (
+    "/usr/share/doc/libgomp1/copyright",
+    "/usr/share/licenses/libgomp/COPYING.RUNTIME",
+    "/usr/share/licenses/gcc/COPYING.RUNTIME",
+)
+
+#: Danach gesucht: die Ablage der gcc-toolset-Pakete, mit denen manylinux
+#: baut (/opt/rh/<toolset>/root/usr/share/licenses/<paket>/).
+GOMP_LIZENZ_MUSTER = (
+    "/usr/share/licenses/*/COPYING.RUNTIME",
+    "/opt/rh/gcc-toolset-*/root/usr/share/licenses/*/COPYING.RUNTIME",
+)
+
+#: Hoechste glibc, die eine Linux-Bibliothek verlangen darf: so laufen Paket
+#: und Rad ab Debian 11 / RHEL 8 (Bau im manylinux_2_28-Container).
+LINUX_GLIBC_MAX = (2, 28)
 
 #: Ohne dieses Backend ist das Rad nicht, was sein Name sagt. ggml laedt
 #: Backends in Release-Bauten STUMM: ein cu-Rad ohne ggml-cuda rechnete
@@ -209,6 +239,24 @@ _BACKEND_PFLICHT = (("cu", "ggml-cuda"), ("vulkan", "ggml-vulkan"))
 #: im Server-Archiv. Programme und ihre Hilfsbibliotheken (llama-common,
 #: llama-*-impl) gehoeren nicht hinein.
 _LIB_STAEMME = re.compile(r"^(llama|ggml(-[\w-]+)?|mtmd)$")
+
+#: Das Server-Archiv: dieselben Bibliotheken plus die Teile, an denen
+#: llama-server haengt (llama-server -> llama-server-impl -> llama-common).
+#: Andere Programme und ihre *-impl bleiben draussen.
+_ARCHIV_STAEMME = re.compile(r"^(llama|llama-common|llama-server-impl|ggml(-[\w-]+)?|mtmd)$")
+
+#: x86: ohne diese CPU-Varianten ist es kein Bau mit GGML_CPU_ALL_VARIANTS.
+CPU_PFLICHT = ("x64", "haswell")
+
+#: Was ein Linux-Paket vom System nehmen darf: glibc und die C++-Laufzeit,
+#: CUDA nur in cuda-Varianten, Vulkan nur in cpu-Varianten mit Vulkan
+#: (ggml laedt das Backend; fehlt libvulkan, rechnet die CPU).
+LINUX_SYSTEM = ("libc.so.6", "libm.so.6", "libstdc++.so.6", "libgcc_s.so.1",
+                "libpthread.so.0", "libdl.so.2", "librt.so.1", "ld-linux-x86-64.so.2")
+LINUX_CUDA = ("libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12", "libcuda.so.1")
+LINUX_VULKAN = ("libvulkan.so.1",)
+
+MANIFEST = ".manifest.json"
 
 
 def kurz() -> str:
@@ -286,11 +334,23 @@ def rad_name(variante: str, herkunft: str) -> str:
                                                     rad_plattform(variante, herkunft))
 
 
+def vulkan_gewollt(variante: str, herkunft: str = "eigen") -> bool:
+    """Baut diese Variante ggml-vulkan mit (und braucht der Bau das SDK)?
+    PrismMLs Pakete bringen ihr Vulkan fertig mit."""
+    return (_herkunft(herkunft) == "eigen" and VULKAN_IN_CPU
+            and variante.endswith("-cpu") and system(variante) != "macos")
+
+
 def matrix(welches: str, herkunft: str) -> dict:
-    """Die Varianten eines Systems (oder ``alle``) fuer strategy.matrix."""
+    """Die Varianten eines Systems (oder ``alle``) fuer strategy.matrix --
+    mit dem Container (leer: direkt auf dem Runner) und ob der Bau das
+    Vulkan-SDK braucht."""
     if welches != "alle" and welches not in SYSTEME:
         raise ValueError("unbekanntes System: %s" % welches)
-    return {"include": [{"variante": v, "system": s}
+    eigen = _herkunft(herkunft) == "eigen"
+    return {"include": [{"variante": v, "system": s,
+                         "container": CONTAINER_LINUX if (eigen and s == "linux") else "",
+                         "vulkan": vulkan_gewollt(v, herkunft)}
                         for v, s in _varianten(herkunft).items()
                         if welches in ("alle", s)]}
 
@@ -464,6 +524,168 @@ def strukturen_pruefen(ordner: str, quelle: str = QUELLE, patchen: bool = True) 
     return abweichend + st.abweichungen(c, st.ctypes_werte(klassen, konst, ANONYM))
 
 
+def _windows(variante: str) -> bool:
+    return system(variante) == "windows"
+
+
+def cmake_argumente(variante: str) -> list:
+    """Die Schalter fuer den Konfigurationslauf, ohne -S/-B/-G. Gelesen gegen
+    PrismMLs CMakeLists.txt und ggml/CMakeLists.txt (ba8becb)."""
+    welches = system(variante)
+    argumente = [
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_SHARED_LIBS=ON",
+        # NIE FUER DIE BAUMASCHINE (wie qwentts): fuer x86 kommen alle
+        # CPU-Varianten als ladbare Backends mit, ggml waehlt beim Start.
+        "-DGGML_NATIVE=OFF",
+        "-DLLAMA_BUILD_TESTS=OFF",
+        "-DLLAMA_BUILD_EXAMPLES=OFF",
+        # HTTPS braucht der Server nur fuer -hf-Downloads; Remi laedt selbst.
+        # (LLAMA_CURL ist bei PrismML veraltet und nur noch eine Warnung.)
+        "-DLLAMA_OPENSSL=OFF",
+        # Der Bau holt nichts aus dem Netz: LLAMA_USE_PREBUILT_UI (Vorgabe
+        # ON) laedt die Weboberflaeche aus einem Hugging-Face-Bucket,
+        # LLAMA_CONNECT ein fertiges Programm. Der Server kommt ohne
+        # eingebettete Weboberflaeche; Remi spricht nur die API.
+        "-DLLAMA_BUILD_UI=OFF",
+        "-DLLAMA_USE_PREBUILT_UI=OFF",
+        "-DLLAMA_CONNECT=OFF",
+        # quelle/ hat kein .git: ohne diese Angaben meldete der Server
+        # "0-unknown" statt PrismMLs Stand.
+        "-DLLAMA_BUILD_NUMBER=" + _prism_nummer()[1:],
+        "-DLLAMA_BUILD_COMMIT=" + kurz(),
+    ]
+    if welches != "macos":
+        argumente += ["-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON"]
+    if "-cuda" in variante:
+        argumente += ["-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=" + CUDA_ARCHITEKTUREN]
+    elif vulkan_gewollt(variante):
+        argumente += ["-DGGML_VULKAN=ON"]
+    if welches == "linux":
+        argumente += ["-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON", "-DCMAKE_INSTALL_RPATH=$ORIGIN"]
+    elif welches == "macos":
+        # NEON schaltet ggml auf arm64 selbst ein; einen Schalter GGML_NEON
+        # gibt es nicht. KleidiAI holte seine Quellen beim Konfigurieren.
+        argumente += ["-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON",
+                      "-DGGML_CPU_KLEIDIAI=OFF",
+                      "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
+                      "-DCMAKE_INSTALL_RPATH=@loader_path",
+                      "-DCMAKE_OSX_DEPLOYMENT_TARGET=" + MACOS_ZIEL,
+                      "-DCMAKE_OSX_ARCHITECTURES=arm64"]
+    return argumente
+
+
+def bau_umgebung(quelle: str) -> dict:
+    """Die Umgebung fuer cmake: git darf aus quelle/ nicht hinaufsteigen und
+    dieses Repo fuer PrismMLs Stand halten (wie qwentts)."""
+    env = dict(os.environ)
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.abspath(quelle))
+    return env
+
+
+def _msvc_finden() -> list:
+    """Die MSVC-Laufzeit (mit vcomp140 fuer OpenMP) in der vcvars-Umgebung --
+    alle MSVC_DLLS, sonst Abbruch."""
+    redist = os.environ.get("VCToolsRedistDir")
+    if not redist:
+        raise RuntimeError("VCToolsRedistDir fehlt -- das Skript muss in vcvars64 laufen")
+    funde = {}
+    for unter in ("Microsoft.VC143.CRT", "Microsoft.VC143.OpenMP"):
+        ordner = os.path.join(redist, "x64", unter)
+        if os.path.isdir(ordner):
+            for name in os.listdir(ordner):
+                if name.lower() in MSVC_DLLS:
+                    funde[name.lower()] = os.path.join(ordner, name)
+    fehlen = [n for n in MSVC_DLLS if n not in funde]
+    if fehlen:
+        raise RuntimeError("MSVC-Laufzeit unvollstaendig in %s: fehlt %s"
+                           % (redist, ", ".join(fehlen)))
+    return sorted(funde.values())
+
+
+def _msvc_kopieren(bau_ordner: str, dateien: list) -> None:
+    for pfad in dateien:
+        shutil.copy2(pfad, os.path.join(bau_ordner, os.path.basename(pfad)))
+
+
+def gomp_lizenz(vorhanden=os.path.isfile, suchen=glob.glob) -> str:
+    for pfad in GOMP_LIZENZ_QUELLEN:
+        if vorhanden(pfad):
+            return pfad
+    for muster in GOMP_LIZENZ_MUSTER:
+        funde = sorted(suchen(muster))
+        if funde:
+            return funde[0]
+    raise RuntimeError("Lizenz von %s nicht gefunden (gesucht: %s)"
+                       % (GOMP, ", ".join(GOMP_LIZENZ_QUELLEN + GOMP_LIZENZ_MUSTER)))
+
+
+def _gomp_finden() -> tuple:
+    """libgomp und ihre Lizenz auf dem Bausystem: (Bibliothek, Lizenz)."""
+    pfad = subprocess.run(["gcc", "-print-file-name=" + GOMP], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    if not os.path.isabs(pfad) or not os.path.isfile(pfad):
+        raise RuntimeError("%s nicht gefunden (gcc meldet %r)" % (GOMP, pfad))
+    return os.path.realpath(pfad), gomp_lizenz()
+
+
+def _gomp_kopieren(bau_ordner: str, funde: tuple) -> None:
+    """libgomp und ihre Lizenz neben die Bibliotheken legen -- die echte
+    Datei, nicht den Verweis, unter dem Namen, den ggml-cpu sucht."""
+    bibliothek, lizenz = funde
+    shutil.copyfile(bibliothek, os.path.join(bau_ordner, GOMP))
+    shutil.copyfile(lizenz, os.path.join(bau_ordner, GOMP_LIZENZ))
+
+
+def bauen(quelle: str, bau_ordner: str, variante: str) -> None:
+    """Ein CMake-Lauf je Variante: Server, libllama und libmtmd aus EINEM
+    Bau -- Server-Archiv und Rad bekommen dieselben Bibliotheken."""
+    # Die Laufzeiten ZUERST suchen: fehlt eine, endet der Lauf jetzt und
+    # nicht nach zwei Stunden CUDA-Bau.
+    msvc = _msvc_finden() if _windows(variante) else None
+    gomp = _gomp_finden() if system(variante) == "linux" else None
+    env = bau_umgebung(quelle)
+    _lauf(["cmake", "-S", quelle, "-B", bau_ordner, "-G", "Ninja"]
+          + cmake_argumente(variante), env=env)
+    # Mit GGML_BACKEND_DL haengen die Backends (CPU-Varianten, CUDA,
+    # Vulkan) an ggml, nicht an den Zielen -- sie entstehen trotzdem mit.
+    _lauf(["cmake", "--build", bau_ordner, "--target", "llama-server", "llama", "mtmd"],
+          env=env)
+    if msvc is not None:
+        _msvc_kopieren(ausgabe_ordner(bau_ordner), msvc)
+    if gomp is not None:
+        _gomp_kopieren(ausgabe_ordner(bau_ordner), gomp)
+
+
+def ausgabe_ordner(bau_ordner: str) -> str:
+    """Wo llama.cpp Programme und Bibliotheken ablegt
+    (CMAKE_RUNTIME_OUTPUT_DIRECTORY und CMAKE_LIBRARY_OUTPUT_DIRECTORY)."""
+    return os.path.join(bau_ordner, "bin")
+
+
+def _readelf_v(pfad: str) -> str:
+    return subprocess.run(["readelf", "-V", "--wide", pfad], check=True,
+                          capture_output=True, text=True).stdout
+
+
+def hoechste_versionen(ordner: str, lesen=_readelf_v) -> dict:
+    """Die hoechste verlangte GLIBC- und GLIBCXX-Version ueber alle
+    ELF-Dateien in ``ordner`` (aus ``readelf -V``)."""
+    hoechste: dict = {}
+    for name in sorted(os.listdir(ordner)):
+        pfad = os.path.join(ordner, name)
+        if not os.path.isfile(pfad) or os.path.islink(pfad):
+            continue
+        with open(pfad, "rb") as f:
+            if f.read(4) != b"\x7fELF":
+                continue
+        for art, zahlen in re.findall(r"Name: (GLIBC|GLIBCXX)_([0-9][0-9.]*)\b", lesen(pfad)):
+            version = tuple(int(z) for z in zahlen.split("."))
+            if version > hoechste.get(art, ()):
+                hoechste[art] = version
+    return hoechste
+
+
 def _sha256(pfad: str) -> str:
     h = hashlib.sha256()
     with open(pfad, "rb") as f:
@@ -492,7 +714,8 @@ def _llama_name(welches: str) -> str:
     return {"windows": "llama.dll", "linux": "libllama.so", "macos": "libllama.dylib"}[welches]
 
 
-def lib_paare(ordner: str, variante: str) -> list:
+def lib_paare(ordner: str, variante: str, staemme=_LIB_STAEMME,
+              llama_fuer_ctypes: bool = True) -> list:
     """
     (Datei auf der Platte, Name im Rad) fuer alles, was nach
     ``llama_cpp/lib/`` gehoert. Linux und macOS: jede Bibliothek EINMAL als
@@ -501,6 +724,10 @@ def lib_paare(ordner: str, variante: str) -> list:
     braucht nur mtmd, und den loest der Lader ueber die schon geladene
     Bibliothek auf. Entschieden wird am Namen, nicht am Link: auch nach einem
     Auspacken ohne Links kommt dasselbe heraus.
+
+    Fuer das Server-Archiv: ``staemme`` mit den Teilen des Servers und
+    ``llama_fuer_ctypes=False`` -- dort laedt llama-server libllama unter
+    ihrem SONAME.
     """
     welches = system(variante, "prism")
     paare, gruppen = [], {}
@@ -513,12 +740,12 @@ def lib_paare(ordner: str, variante: str) -> list:
             paare.append((os.path.realpath(voll), name))
             continue
         teile = _lib_teile(name, welches)
-        if teile is None or not _LIB_STAEMME.match(teile[0]):
+        if teile is None or not staemme.match(teile[0]):
             continue
         gruppen.setdefault(teile[0], {})[teile[1]] = name
     for stamm, namen in gruppen.items():
         quelle = os.path.join(ordner, namen[max(namen)])
-        if stamm == "llama":
+        if stamm == "llama" and llama_fuer_ctypes:
             paare.append((os.path.realpath(quelle), _llama_name(welches)))
             continue
         wahl = namen.get(1, namen.get(0, namen[max(namen)]))
@@ -680,6 +907,235 @@ def rad_packen(lib_ordner: str, variante: str, herkunft: str, ziel: str) -> str:
     return pfad
 
 
+def needed_aus(text: str) -> list:
+    """Die NEEDED-Eintraege aus der Ausgabe von ``readelf -d``."""
+    raus = []
+    for zeile in text.splitlines():
+        if "(NEEDED)" in zeile and "[" in zeile:
+            raus.append(zeile[zeile.index("[") + 1:zeile.rindex("]")])
+    return raus
+
+
+def readelf_needed(pfad: str) -> list:
+    """Was eine ELF-Datei zum Laden braucht; [] fuer alles andere."""
+    with open(pfad, "rb") as f:
+        if f.read(4) != b"\x7fELF":
+            return []
+    ausgabe = subprocess.run(["readelf", "-d", pfad], check=True,
+                             capture_output=True, text=True).stdout
+    return needed_aus(ausgabe)
+
+
+def fremde_bibliotheken(ordner: str, variante: str, needed=readelf_needed) -> list:
+    """
+    (Datei, Bibliothek) fuer alles, was ein Linux-Paket ausserhalb seiner
+    selbst braucht und nicht auf jedem System liegt (wie qwentts). Die
+    Startprobe auf dem Runner findet das nicht: der hat mehr vorinstalliert.
+    """
+    eigene = set(os.listdir(ordner))
+    erlaubt = set(LINUX_SYSTEM)
+    if "-cuda" in variante:
+        erlaubt |= set(LINUX_CUDA)
+    elif variante.endswith("-cpu") and VULKAN_IN_CPU:
+        erlaubt |= set(LINUX_VULKAN)
+    raus = []
+    for name in sorted(eigene):
+        pfad = os.path.join(ordner, name)
+        if os.path.islink(pfad) or not os.path.isfile(pfad):
+            continue
+        for lib in needed(pfad):
+            if lib not in eigene and lib not in erlaubt:
+                raus.append((name, lib))
+    return raus
+
+
+def beipack_pfad(paket: str) -> str:
+    """Die Beschreibung neben dem Archiv: ``<name>.json`` ohne .zip/.tar.gz."""
+    name = paket[:-len(".tar.gz")] if paket.endswith(".tar.gz") else os.path.splitext(paket)[0]
+    return name + ".json"
+
+
+def _hinweis_server(variante: str) -> str:
+    return (
+        "llama-server aus llama.cpp von PrismML\n"
+        "\n"
+        "Quelle:   %s @ %s (%s)\n"
+        "Variante: %s\n"
+        "Gebaut:   github.com/Ise-Kaey/Remi-AI-Services (llamacpp/)\n"
+        "\n"
+        "Unveraenderter Quellstand, gebaut fuer Remi AI und frei auch ohne\n"
+        "Remi nutzbar. Dieselben Bibliotheken liegen im llama-cpp-python-Rad\n"
+        "desselben Baus. Die Lizenzen liegen als LICENSE-* daneben.\n"
+        % (QUELLE_URL.replace("https://", ""), QUELLE_COMMIT, PRISM_RELEASE, variante)
+    )
+
+
+def _version_text(version: tuple) -> str:
+    return ".".join(str(z) for z in version)
+
+
+def _summe_schreiben(pfad: str) -> str:
+    summe = _sha256(pfad)
+    with open(pfad + ".sha256", "w", encoding="utf-8", newline="\n") as f:
+        f.write("%s  %s\n" % (summe, os.path.basename(pfad)))
+    return summe
+
+
+def _cpu_varianten_pruefen(vorhanden: list, windows: bool) -> None:
+    """x86: die CPU-Varianten muessen da sein, ein einzelnes ggml-cpu nicht."""
+    muster = "ggml-cpu-%s.dll" if windows else "libggml-cpu-%s.so"
+    einzeln = "ggml-cpu.dll" if windows else "libggml-cpu.so"
+    klein = [n.lower() for n in vorhanden]
+    fehlt = [v for v in CPU_PFLICHT if muster % v not in klein]
+    if fehlt or einzeln in klein:
+        raise RuntimeError("kein Bau mit allen CPU-Varianten: fehlt %s, einzeln %s"
+                           % (", ".join(fehlt) or "-", einzeln in klein))
+
+
+def packen(bau_ordner: str, quelle: str, variante: str, ziel: str,
+           needed=None, versionen=None) -> tuple:
+    """
+    Server-Archiv UND Rad aus demselben Bauordner. Gibt (Archiv, Rad) zurueck.
+
+    Das Archiv ist flach: llama-server mit seinen Teilen, dieselben
+    Bibliotheken wie das Rad (Linux/macOS als echte Dateien unter dem
+    SONAME, keine Links), Lizenzen, HINWEIS.txt, .manifest.json. Daneben
+    ``<archiv>.sha256`` und die Beschreibung ``<name>.json`` (Linux mit der
+    hoechsten verlangten glibc/glibcxx).
+
+    Wirft RuntimeError, bevor etwas nach ``ziel`` geschrieben wird, wenn
+    llama-server, die MSVC-Laufzeit, libgomp oder die CPU-Varianten fehlen,
+    wenn ein Linux-Paket eine Bibliothek vom System verlangt, die nicht
+    ueberall liegt, oder mehr als glibc LINUX_GLIBC_MAX. ``needed`` und
+    ``versionen`` lesen die ELF-Dateien; ohne Angabe fragt unter Linux
+    readelf, anderswo wird das nicht geprueft.
+    """
+    bin_ordner = ausgabe_ordner(bau_ordner)
+    welches = system(variante)
+    windows, linux = welches == "windows", welches == "linux"
+    server = "llama-server" + (".exe" if windows else "")
+    vorhanden = sorted(n for n in os.listdir(bin_ordner)
+                       if os.path.isfile(os.path.join(bin_ordner, n)))
+    if server not in vorhanden:
+        raise RuntimeError("%s fehlt in %s" % (server, bin_ordner))
+    if windows:
+        fehlt = [d for d in MSVC_DLLS if d not in [n.lower() for n in vorhanden]]
+        if fehlt:
+            raise RuntimeError("MSVC-Laufzeit fehlt: %s" % ", ".join(fehlt))
+    if linux:
+        fehlt = [d for d in (GOMP, GOMP_LIZENZ) if d not in vorhanden]
+        if fehlt:
+            raise RuntimeError("libgomp fehlt: %s" % ", ".join(fehlt))
+    if welches != "macos":
+        _cpu_varianten_pruefen(vorhanden, windows)
+    if linux and sys.platform.startswith("linux"):
+        needed = needed or readelf_needed
+        versionen = versionen or hoechste_versionen
+
+    paare = [(os.path.join(bin_ordner, server), server)]
+    paare += lib_paare(bin_ordner, variante, _ARCHIV_STAEMME, llama_fuer_ctypes=False)
+    lizenzen = [(os.path.join(bin_ordner, n), n) for n in vorhanden if n.startswith("LICENSE-")]
+    lizenzen.append((os.path.join(quelle, "LICENSE"), "LICENSE-llama.cpp"))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stufe = os.path.join(tmp, "paket")
+        os.makedirs(stufe)
+        for herkunft, name in paare + lizenzen:
+            shutil.copyfile(os.path.realpath(herkunft), os.path.join(stufe, name))
+        with open(os.path.join(stufe, "HINWEIS.txt"), "w", encoding="utf-8",
+                  newline="\n") as f:
+            f.write(_hinweis_server(variante))
+        hoechste: dict = {}
+        if needed is not None:
+            fremd = fremde_bibliotheken(stufe, variante, needed)
+            if fremd:
+                raise RuntimeError("Bibliotheken vom System, die nicht ueberall liegen: %s"
+                                   % ", ".join("%s braucht %s" % f for f in fremd))
+        if versionen is not None:
+            hoechste = versionen(stufe)
+            if hoechste.get("GLIBC", ()) > LINUX_GLIBC_MAX:
+                raise RuntimeError("verlangt glibc %s, erlaubt bis %s"
+                                   % (_version_text(hoechste["GLIBC"]),
+                                      _version_text(LINUX_GLIBC_MAX)))
+
+        # Das Rad zuerst: es prueft sich selbst; scheitert es, liegt auch
+        # kein Archiv in ziel.
+        rad_pfad = rad_packen(bin_ordner, variante, "eigen", ziel)
+
+        dateien = sorted(os.listdir(stufe))
+        eintraege: dict = {n: {"groesse": os.path.getsize(os.path.join(stufe, n)),
+                               "sha256": _sha256(os.path.join(stufe, n))} for n in dateien}
+        eintraege["_build"] = QUELLE_COMMIT
+        with open(os.path.join(stufe, MANIFEST), "w", encoding="utf-8", newline="\n") as f:
+            json.dump(eintraege, f, indent=2, sort_keys=True)
+            f.write("\n")
+        archiv = os.path.join(ziel, paket_name(variante))
+        alle = dateien + [MANIFEST]
+        if archiv.endswith(".zip"):
+            with zipfile.ZipFile(archiv, "w", zipfile.ZIP_DEFLATED) as z:
+                for n in alle:
+                    z.write(os.path.join(stufe, n), n)
+        else:
+            # Die Rechte stehen fest im Archiv, nicht die der Stufe: copyfile
+            # (und jedes Windows) liesse llama-server ohne Ausfuehrrecht.
+            def _rechte(info: tarfile.TarInfo) -> tarfile.TarInfo:
+                info.mode = 0o755 if info.name == server else 0o644
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                return info
+            with tarfile.open(archiv, "w:gz") as tf:
+                for n in alle:
+                    tf.add(os.path.join(stufe, n), arcname=n, filter=_rechte)
+
+    beipack = {
+        "build": QUELLE_COMMIT,
+        "bau": BAU,
+        "variante": variante,
+        "archiv": os.path.basename(archiv),
+        "groesse": os.path.getsize(archiv),
+        "sha256": _summe_schreiben(archiv),
+        "dateien": len(dateien),
+        "rad": os.path.basename(rad_pfad),
+        "erstellt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if "GLIBC" in hoechste:
+        beipack["glibc"] = _version_text(hoechste["GLIBC"])
+    if "GLIBCXX" in hoechste:
+        beipack["glibcxx"] = _version_text(hoechste["GLIBCXX"])
+    with open(beipack_pfad(archiv), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(beipack, f, indent=2, sort_keys=True)
+        f.write("\n")
+    return archiv, rad_pfad
+
+
+def installieren(paket: str, ziel: str) -> None:
+    """Das Archiv flach nach ``ziel`` auspacken (fuer die Startprobe)."""
+    os.makedirs(ziel, exist_ok=True)
+    if paket.endswith(".zip"):
+        with zipfile.ZipFile(paket) as z:
+            z.extractall(ziel)
+    else:
+        with tarfile.open(paket, "r:gz") as tf:
+            tf.extractall(ziel, filter="data")
+
+
+def startprobe(paket: str, ordner: str, ausfuehren=subprocess.run) -> str:
+    """Findet llama-server seine Bibliotheken neben sich, und ist es PrismMLs
+    Stand? Das Archiv wird ausgepackt, der Server meldet seine Version. Gibt
+    die Versionszeile zurueck."""
+    installieren(paket, ordner)
+    server = os.path.join(ordner, "llama-server.exe" if paket.endswith(".zip")
+                          else "llama-server")
+    lauf = ausfuehren([server, "--version"], capture_output=True, text=True, timeout=120)
+    ausgabe = (lauf.stdout or "") + (lauf.stderr or "")
+    stand_text = "(build %s, commit %s)" % (_prism_nummer()[1:], kurz())
+    zeile = next((z for z in ausgabe.splitlines() if stand_text in z), "")
+    if lauf.returncode != 0 or not zeile:
+        raise RuntimeError("llama-server --version: rc %s, erwartet %s, bekam: %s"
+                           % (lauf.returncode, stand_text, ausgabe.strip()[:500]))
+    return zeile
+
+
 def rauchmodell_url() -> str:
     return "https://huggingface.co/%s/resolve/main/%s" % (RAUCH_MODELL["repo"],
                                                           RAUCH_MODELL["datei"])
@@ -781,6 +1237,12 @@ def main(argv=None) -> int:
     p.add_argument("--gpu-schichten", type=int, default=0)
     p.add_argument("--rauchmodell", metavar="ORDNER",
                    help="das Rauchtest-Modell nach ORDNER laden (Summe geprueft)")
+    p.add_argument("--packen", action="store_true",
+                   help="eigener Bau: Strukturpruefung, CMake-Lauf nach --bau, Server-Archiv "
+                        "und Rad nach --aus (mit --variante)")
+    p.add_argument("--startprobe", metavar="ORDNER",
+                   help="das Server-Archiv der --variante aus --aus (Vorgabe dist) nach "
+                        "ORDNER auspacken und llama-server --version pruefen")
     a = p.parse_args(argv)
 
     if a.matrix:
@@ -834,6 +1296,28 @@ def main(argv=None) -> int:
         pfad = rad_packen(lib, a.variante, a.herkunft, a.aus)
         print("[OK] %s (heil, %d Bibliotheken)" % (os.path.basename(pfad),
                                                      len(lib_dateien(lib, a.variante))))
+        return 0
+    if a.packen:
+        if not (a.variante and a.bau and a.aus):
+            p.error("--packen braucht --variante, --bau und --aus")
+        # Pflicht vor jedem Rad -- und vor zwei Stunden CUDA-Bau.
+        with tempfile.TemporaryDirectory() as pruef:
+            abweichend = strukturen_pruefen(pruef)
+        if abweichend:
+            print("[FEHLER] kein Bau -- die Bindung passt nicht zu %s:" % kurz())
+            for zeile in abweichend:
+                print("  " + zeile)
+            return 1
+        bauen(QUELLE, a.bau, a.variante)
+        archiv, rad = packen(a.bau, QUELLE, a.variante, a.aus)
+        print("[OK] %s" % os.path.basename(archiv))
+        print("[OK] %s" % os.path.basename(rad))
+        return 0
+    if a.startprobe:
+        if not a.variante:
+            p.error("--startprobe braucht --variante")
+        paket = os.path.join(a.aus or "dist", paket_name(a.variante))
+        print("[OK] " + startprobe(paket, a.startprobe))
         return 0
     p.print_help()
     return 0

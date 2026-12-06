@@ -6,10 +6,14 @@ Gebaut wird hier NICHTS. Geprueft werden die Namen -- der Vertrag mit Remi AI
 (install/modelle.py und shared/llama_rad.py dort) -- und die Matrix fuer die
 CI. Wer hier einen Namen aendert, bricht jede Installation.
 """
+import hashlib
+import json
 import os
 import shutil
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 from tests import _laden
@@ -200,8 +204,446 @@ class TestFesteWerte(unittest.TestCase):
         self.assertEqual(bau.PRISM_RELEASE, "prism-b12303-ba8becb")
         self.assertEqual(bau.MACOS_ZIEL, "14.0")
 
-    def test_vulkan_erst_nach_der_messung(self):
-        self.assertFalse(bau.VULKAN_IN_CPU)
+    def test_vulkan_nach_der_messung_freigegeben(self):
+        # Messung 06.12.2026, win-vulkan auf RTX 5070 Ti: 20/20 richtig
+        # (PQ2_0, Bonsai 2 4B); freigegeben vom Betreiber.
+        self.assertTrue(bau.VULKAN_IN_CPU)
+
+
+class TestCmake(unittest.TestCase):
+    """Die Schalter sind gegen PrismMLs CMakeLists (ba8becb) gelesen."""
+
+    def test_gemeinsam_fuer_alle(self):
+        for v in bau.VARIANTEN:
+            a = bau.cmake_argumente(v)
+            for s in ("-DBUILD_SHARED_LIBS=ON", "-DGGML_NATIVE=OFF",
+                      "-DCMAKE_BUILD_TYPE=Release", "-DLLAMA_BUILD_TESTS=OFF",
+                      "-DLLAMA_BUILD_EXAMPLES=OFF", "-DLLAMA_OPENSSL=OFF"):
+                self.assertIn(s, a, v)
+
+    def test_kein_netz_im_bau(self):
+        # LLAMA_USE_PREBUILT_UI (Vorgabe ON) laedt die Weboberflaeche beim
+        # Bauen aus einem Hugging-Face-Bucket; LLAMA_CONNECT laedt ein
+        # fertiges Programm. Beides nicht: der Bau holt nichts.
+        for v in bau.VARIANTEN:
+            a = bau.cmake_argumente(v)
+            for s in ("-DLLAMA_USE_PREBUILT_UI=OFF", "-DLLAMA_BUILD_UI=OFF",
+                      "-DLLAMA_CONNECT=OFF"):
+                self.assertIn(s, a, v)
+
+    def test_kein_toter_schalter(self):
+        # LLAMA_CURL gibt es bei PrismML nur noch als Warnung (veraltet).
+        for v in bau.VARIANTEN:
+            self.assertFalse(any("LLAMA_CURL" in s for s in bau.cmake_argumente(v)), v)
+
+    def test_stand_im_programm(self):
+        # quelle/ hat kein .git: ohne die Angabe meldete der Server
+        # "0-unknown" statt PrismMLs Stand.
+        a = bau.cmake_argumente("linux-cpu")
+        self.assertIn("-DLLAMA_BUILD_NUMBER=12303", a)
+        self.assertIn("-DLLAMA_BUILD_COMMIT=ba8becb", a)
+
+    def test_cpu_varianten_alle(self):
+        self.assertIn("-DGGML_CPU_ALL_VARIANTS=ON", bau.cmake_argumente("linux-cpu"))
+        self.assertIn("-DGGML_BACKEND_DL=ON", bau.cmake_argumente("win-cuda"))
+
+    def test_cuda(self):
+        a = bau.cmake_argumente("win-cuda")
+        self.assertIn("-DGGML_CUDA=ON", a)
+        self.assertIn("-DCMAKE_CUDA_ARCHITECTURES=" + bau.CUDA_ARCHITEKTUREN, a)
+        self.assertNotIn("-DGGML_CUDA=ON", bau.cmake_argumente("win-cpu"))
+
+    def test_mac(self):
+        a = bau.cmake_argumente("macos-arm64")
+        for s in ("-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON", "-DGGML_CPU_KLEIDIAI=OFF",
+                  "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0", "-DCMAKE_OSX_ARCHITECTURES=arm64",
+                  "-DCMAKE_INSTALL_RPATH=@loader_path"):
+            self.assertIn(s, a)
+        self.assertFalse(any("NEON" in s for s in a))
+
+    def test_linux_rpath(self):
+        self.assertIn("-DCMAKE_INSTALL_RPATH=$ORIGIN", bau.cmake_argumente("linux-cpu"))
+        self.assertIn("-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON", bau.cmake_argumente("linux-cuda"))
+
+    def test_vulkan_nur_nach_messung(self):
+        with mock.patch.object(bau, "VULKAN_IN_CPU", False):
+            self.assertNotIn("-DGGML_VULKAN=ON", bau.cmake_argumente("win-cpu"))
+        with mock.patch.object(bau, "VULKAN_IN_CPU", True):
+            self.assertIn("-DGGML_VULKAN=ON", bau.cmake_argumente("win-cpu"))
+            self.assertIn("-DGGML_VULKAN=ON", bau.cmake_argumente("linux-cpu"))
+            self.assertNotIn("-DGGML_VULKAN=ON", bau.cmake_argumente("win-cuda"))
+            self.assertNotIn("-DGGML_VULKAN=ON", bau.cmake_argumente("macos-arm64"))
+
+
+class TestBauen(unittest.TestCase):
+    def _bauen(self, variante):
+        aufrufe = []
+        with mock.patch.object(bau, "_lauf", side_effect=lambda b, **k: aufrufe.append((b, k))), \
+                mock.patch.object(bau, "_msvc_finden", return_value=["msvc"]), \
+                mock.patch.object(bau, "_gomp_finden", return_value=("gomp", "lizenz")), \
+                mock.patch.object(bau, "_msvc_kopieren") as msvc, \
+                mock.patch.object(bau, "_gomp_kopieren") as gomp:
+            bau.bauen("/q/quelle", "/b", variante)
+        return aufrufe, msvc, gomp
+
+    def test_ziele_server_llama_mtmd(self):
+        aufrufe, _m, _g = self._bauen("linux-cpu")
+        konfig, bauen = aufrufe[0][0], aufrufe[1][0]
+        self.assertEqual(konfig[:7], ["cmake", "-S", "/q/quelle", "-B", "/b", "-G", "Ninja"])
+        self.assertEqual(bauen[bauen.index("--target") + 1:], ["llama-server", "llama", "mtmd"])
+
+    def test_git_steigt_nicht_aus_der_quelle(self):
+        aufrufe, _m, _g = self._bauen("linux-cpu")
+        for _b, k in aufrufe:
+            self.assertEqual(k["env"]["GIT_CEILING_DIRECTORIES"],
+                             os.path.dirname(os.path.abspath("/q/quelle")))
+
+    def test_laufzeiten_je_system(self):
+        # llama.cpp legt Programme und Bibliotheken nach <bau>/bin
+        # (CMAKE_RUNTIME_OUTPUT_DIRECTORY); die Laufzeiten gehoeren daneben.
+        _a, msvc, gomp = self._bauen("win-cuda")
+        msvc.assert_called_once_with(os.path.join("/b", "bin"), ["msvc"])
+        gomp.assert_not_called()
+        _a, msvc, gomp = self._bauen("linux-cuda")
+        msvc.assert_not_called()
+        gomp.assert_called_once_with(os.path.join("/b", "bin"), ("gomp", "lizenz"))
+        _a, msvc, gomp = self._bauen("macos-arm64")
+        msvc.assert_not_called()
+        gomp.assert_not_called()
+
+    def test_gomp_lizenz_debian_oder_rhel(self):
+        # Ubuntu legt sie unter /usr/share/doc/<paket>/copyright ab, der
+        # manylinux-Container (AlmaLinux 8) unter /usr/share/licenses/.
+        da = {"/usr/share/licenses/libgomp/COPYING.RUNTIME"}
+        self.assertEqual(bau.gomp_lizenz(vorhanden=lambda p: p in da),
+                         "/usr/share/licenses/libgomp/COPYING.RUNTIME")
+        with self.assertRaises(RuntimeError):
+            bau.gomp_lizenz(vorhanden=lambda p: False, suchen=lambda m: [])
+
+    def test_gomp_lizenz_auch_aus_dem_gcc_toolset(self):
+        # manylinux_2_28 baut mit gcc-toolset; RPM legt dessen Lizenzen unter
+        # /opt/rh/<toolset>/root/usr/share/licenses/ ab.
+        fund = "/opt/rh/gcc-toolset-14/root/usr/share/licenses/gcc-toolset-14-gcc/COPYING.RUNTIME"
+        self.assertEqual(bau.gomp_lizenz(vorhanden=lambda p: False,
+                                         suchen=lambda m: [fund] if "/opt/rh/" in m else []),
+                         fund)
+
+    def test_fehlende_laufzeit_bricht_vor_dem_cmake_ab(self):
+        # Review 06.12.: libgomp und ihre Lizenz wurden erst NACH dem Bau
+        # gesucht -- linux-cuda scheiterte so nach zwei Stunden.
+        for variante, finden in (("linux-cuda", "_gomp_finden"), ("win-cuda", "_msvc_finden")):
+            aufrufe = []
+            with mock.patch.object(bau, "_lauf", side_effect=lambda b, **k: aufrufe.append(b)), \
+                    mock.patch.object(bau, finden, side_effect=RuntimeError("fehlt")):
+                with self.assertRaises(RuntimeError):
+                    bau.bauen("/q/quelle", "/b", variante)
+            self.assertEqual(aufrufe, [], variante)
+
+
+WIN_BAU = ("llama-server.exe", "llama-server-impl.dll", "llama-common.dll", "llama.dll",
+           "ggml.dll", "ggml-base.dll", "ggml-cpu-x64.dll", "ggml-cpu-haswell.dll",
+           "mtmd.dll", "msvcp140.dll", "vcomp140.dll", "vcruntime140.dll",
+           "vcruntime140_1.dll", "llama-cli.exe", "llama-cli-impl.dll")
+LINUX_BAU = ("llama-server", "libllama-server-impl.so", "libllama-common.so.0",
+             "libllama.so.0", "libggml.so.0", "libggml-base.so.0", "libggml-cpu-x64.so",
+             "libggml-cpu-haswell.so", "libmtmd.so.0", "libgomp.so.1", "LICENSE-libgomp")
+
+
+def _vorbereiten(ordner, patchen=True):
+    """bindung_vorbereiten ohne git: eine Attrappe der Bindung."""
+    paket = os.path.join(ordner, "llama_cpp")
+    os.makedirs(paket)
+    with open(os.path.join(paket, "__init__.py"), "w", encoding="utf-8") as f:
+        f.write('__version__ = "0.3.38"\n')
+    return paket
+
+
+def _archiv_inhalt(pfad: str) -> dict:
+    """Name -> Inhalt; Verweise als None."""
+    raus = {}
+    if pfad.endswith(".zip"):
+        with zipfile.ZipFile(pfad) as z:
+            for n in z.namelist():
+                raus[n] = z.read(n)
+    else:
+        with tarfile.open(pfad) as tf:
+            for m in tf.getmembers():
+                f = tf.extractfile(m) if m.isfile() else None
+                raus[m.name] = f.read() if f else None
+    return raus
+
+
+class TestPacken(_Stand):
+    def setUp(self):
+        super().setUp()
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.tmp = t.name
+        self.bau_ordner = os.path.join(self.tmp, "bau")
+        self.ziel = os.path.join(self.tmp, "dist")
+        p = mock.patch.object(bau, "bindung_vorbereiten", _vorbereiten)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _bau(self, namen):
+        bin_ordner = os.path.join(self.bau_ordner, "bin")
+        os.makedirs(bin_ordner, exist_ok=True)
+        for name in namen:
+            with open(os.path.join(bin_ordner, name), "wb") as f:
+                f.write(b"inhalt von " + name.encode())
+        return bin_ordner
+
+    def _packen(self, variante, **kw):
+        return bau.packen(self.bau_ordner, bau.QUELLE, variante, self.ziel, **kw)
+
+    def test_archiv_und_rad_tragen_dieselben_bibliotheken(self):
+        self._bau(WIN_BAU)
+        archiv, rad_pfad = self._packen("win-cpu")
+        in_archiv = {n: hashlib.sha256(d).hexdigest()
+                     for n, d in _archiv_inhalt(archiv).items() if n.endswith(".dll")}
+        with zipfile.ZipFile(rad_pfad) as z:
+            im_rad = {n.rsplit("/", 1)[1]: hashlib.sha256(z.read(n)).hexdigest()
+                      for n in z.namelist() if "/lib/" in n and n.endswith(".dll")}
+        # Das Archiv hat zusaetzlich die Teile des Servers
+        server_teile = {"llama-server-impl.dll", "llama-common.dll"}
+        self.assertEqual({n: s for n, s in in_archiv.items() if n not in server_teile}, im_rad)
+        self.assertTrue(server_teile <= set(in_archiv))
+
+    def test_archiv_ist_flach_mit_server_lizenz_hinweis_manifest(self):
+        self._bau(WIN_BAU)
+        archiv, _rad = self._packen("win-cpu")
+        self.assertEqual(os.path.basename(archiv), bau.paket_name("win-cpu"))
+        inhalt = _archiv_inhalt(archiv)
+        for name in ("llama-server.exe", "LICENSE-llama.cpp", "HINWEIS.txt", ".manifest.json"):
+            self.assertIn(name, inhalt)
+        self.assertFalse(any("/" in n for n in inhalt))
+        # nur der Server: andere Programme und ihre Hilfsbibliotheken nicht
+        self.assertNotIn("llama-cli.exe", inhalt)
+        self.assertNotIn("llama-cli-impl.dll", inhalt)
+        manifest = json.loads(inhalt[".manifest.json"])
+        self.assertEqual(manifest["_build"], bau.QUELLE_COMMIT)
+        self.assertEqual(manifest["llama.dll"]["sha256"],
+                         hashlib.sha256(inhalt["llama.dll"]).hexdigest())
+
+    def test_ohne_llama_server_kein_paket(self):
+        self._bau([n for n in WIN_BAU if n != "llama-server.exe"])
+        with self.assertRaises(RuntimeError):
+            self._packen("win-cpu")
+        self.assertFalse(os.path.isdir(self.ziel) and os.listdir(self.ziel))
+
+    def test_windows_ohne_msvc_laufzeit_kein_paket(self):
+        self._bau([n for n in WIN_BAU if n != "vcomp140.dll"])
+        with self.assertRaises(RuntimeError):
+            self._packen("win-cpu")
+
+    def test_x86_ohne_cpu_varianten_kein_paket(self):
+        self._bau([n for n in WIN_BAU if n != "ggml-cpu-haswell.dll"])
+        with self.assertRaises(RuntimeError):
+            self._packen("win-cpu")
+
+    def test_linux_ohne_symlinks(self):
+        # Entschieden wird am Namen: libllama.so, .so.0 und .so.0.0.1 als
+        # echte Dateien (so kommen sie nach einem Auspacken ohne Links an)
+        # werden EINE Datei unter dem SONAME, den llama-server laedt.
+        self._bau(LINUX_BAU + ("libllama.so", "libllama.so.0.0.1"))
+        archiv, _rad = self._packen("linux-cpu", needed=lambda p: [],
+                                    versionen=lambda o: {"GLIBC": (2, 28)})
+        inhalt = _archiv_inhalt(archiv)
+        self.assertNotIn(None, inhalt.values())
+        self.assertIn("libllama.so.0", inhalt)
+        self.assertNotIn("libllama.so", inhalt)
+        self.assertNotIn("libllama.so.0.0.1", inhalt)
+        self.assertIn("libgomp.so.1", inhalt)
+        self.assertIn("LICENSE-libgomp", inhalt)
+        with tarfile.open(archiv) as tf:
+            self.assertFalse(any(m.issym() or m.islnk() for m in tf.getmembers()))
+
+    def test_tar_server_ist_ausfuehrbar(self):
+        # Review 06.12.: copyfile liess das Ausfuehrrecht fallen -- jeder
+        # Linux- und Mac-Server waere mit "Permission denied" gestartet.
+        for variante in ("linux-cuda", "macos-arm64"):
+            namen = (LINUX_BAU if variante.startswith("linux")
+                     else ("llama-server", "libllama.0.dylib", "libggml.0.dylib",
+                           "libggml-base.0.dylib", "libmtmd.0.dylib",
+                           "libllama-common.0.dylib", "libllama-server-impl.dylib"))
+            if variante == "linux-cuda":
+                namen = namen + ("libggml-cuda.so",)
+            shutil.rmtree(self.bau_ordner, ignore_errors=True)
+            self._bau(namen)
+            archiv, _rad = self._packen(variante, needed=lambda p: [],
+                                        versionen=lambda o: {"GLIBC": (2, 28)})
+            with tarfile.open(archiv) as tf:
+                modi = {m.name: m.mode for m in tf.getmembers()}
+            self.assertEqual(modi["llama-server"], 0o755, variante)
+            self.assertTrue(all(m == 0o644 for n, m in modi.items() if n != "llama-server"),
+                            (variante, modi))
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "kein symlink")
+    def test_linux_kette_aus_links_wird_eine_datei(self):
+        bin_ordner = self._bau([n for n in LINUX_BAU if n != "libllama.so.0"]
+                               + ["libllama.so.0.0.1"])
+        try:
+            os.symlink("libllama.so.0.0.1", os.path.join(bin_ordner, "libllama.so.0"))
+            os.symlink("libllama.so.0", os.path.join(bin_ordner, "libllama.so"))
+        except OSError:
+            self.skipTest("symlink braucht hier Rechte")
+        archiv, _rad = self._packen("linux-cpu", needed=lambda p: [],
+                                    versionen=lambda o: {"GLIBC": (2, 28)})
+        inhalt = _archiv_inhalt(archiv)
+        self.assertEqual(inhalt["libllama.so.0"], b"inhalt von libllama.so.0.0.1")
+
+    def test_linux_glibc_ueber_2_28_bricht_ab(self):
+        self._bau(LINUX_BAU)
+        with self.assertRaises(RuntimeError) as fehler:
+            self._packen("linux-cpu", needed=lambda p: [],
+                         versionen=lambda o: {"GLIBC": (2, 34), "GLIBCXX": (3, 4, 25)})
+        self.assertIn("2.34", str(fehler.exception))
+
+    def test_linux_fremde_bibliothek_bricht_ab(self):
+        self._bau(LINUX_BAU)
+        needed = {"libllama-common.so.0": ["libcrypto.so.3", "libc.so.6"]}
+        with self.assertRaises(RuntimeError) as fehler:
+            self._packen("linux-cpu", needed=lambda p: needed.get(os.path.basename(p), []),
+                         versionen=lambda o: {"GLIBC": (2, 28)})
+        self.assertIn("libcrypto.so.3", str(fehler.exception))
+
+    def test_linux_vulkan_und_cuda_vom_system_erlaubt(self):
+        self._bau(LINUX_BAU + ("libggml-vulkan.so",))
+        needed = {"libggml-vulkan.so": ["libvulkan.so.1"]}
+        with mock.patch.object(bau, "VULKAN_IN_CPU", True):
+            self._packen("linux-cpu", needed=lambda p: needed.get(os.path.basename(p), []),
+                         versionen=lambda o: {"GLIBC": (2, 28)})
+        self.assertIn("libcudart.so.12", bau.LINUX_CUDA)
+
+    def test_linux_beipack_nennt_glibc(self):
+        self._bau(LINUX_BAU)
+        archiv, _rad = self._packen("linux-cpu", needed=lambda p: [],
+                                    versionen=lambda o: {"GLIBC": (2, 27),
+                                                         "GLIBCXX": (3, 4, 25)})
+        with open(bau.beipack_pfad(archiv), encoding="utf-8") as f:
+            beipack = json.load(f)
+        self.assertEqual(beipack["glibc"], "2.27")
+        self.assertEqual(beipack["glibcxx"], "3.4.25")
+        self.assertEqual(beipack["archiv"], os.path.basename(archiv))
+
+    def test_jede_datei_hat_ihre_sha256_daneben(self):
+        self._bau(WIN_BAU)
+        archiv, rad_pfad = self._packen("win-cpu")
+        for pfad in (archiv, rad_pfad):
+            with open(pfad + ".sha256", encoding="utf-8") as f, open(pfad, "rb") as r:
+                self.assertEqual(f.read(), "%s  %s\n" % (hashlib.sha256(r.read()).hexdigest(),
+                                                         os.path.basename(pfad)))
+
+
+class TestGlibc(unittest.TestCase):
+    def test_grenze(self):
+        self.assertEqual(bau.LINUX_GLIBC_MAX, (2, 28))
+
+    def test_hoechste_versionen(self):
+        ausgabe = ("  0x0010: Name: GLIBC_2.17  Flags: none  Version: 3\n"
+                   "  0x0020: Name: GLIBC_2.28  Flags: none  Version: 2\n"
+                   "  0x0030: Name: GLIBCXX_3.4.25  Flags: none  Version: 5\n"
+                   "  0x0040: Name: GLIBC_PRIVATE  Flags: none  Version: 6\n"
+                   "  0x0050: Name: GLIBCXX_3.4.9  Flags: none  Version: 7\n")
+        with tempfile.TemporaryDirectory() as ordner:
+            with open(os.path.join(ordner, "libllama.so"), "wb") as f:
+                f.write(b"\x7fELF" + b"\0" * 12)
+            with open(os.path.join(ordner, "LICENSE"), "w") as f:
+                f.write("kein ELF")
+            gelesen = []
+
+            def lesen(pfad):
+                gelesen.append(os.path.basename(pfad))
+                return ausgabe
+            self.assertEqual(bau.hoechste_versionen(ordner, lesen=lesen),
+                             {"GLIBC": (2, 28), "GLIBCXX": (3, 4, 25)})
+        self.assertEqual(gelesen, ["libllama.so"])
+
+
+class TestEigenerLauf(_Stand):
+    """Was der Workflow fuer den eigenen Bau aus dem Skript liest: Container
+    und Vulkan je Variante, Packen erst nach der Strukturpruefung, die
+    Startprobe aus dem ausgepackten Archiv."""
+
+    def setUp(self):
+        super().setUp()
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.tmp = t.name
+
+    def test_linux_im_manylinux_2_28_container(self):
+        self.assertEqual(bau.CONTAINER_LINUX, "quay.io/pypa/manylinux_2_28_x86_64")
+        for e in bau.matrix("alle", "eigen")["include"]:
+            erwartet = bau.CONTAINER_LINUX if e["system"] == "linux" else ""
+            self.assertEqual(e["container"], erwartet, e["variante"])
+        # Die Messraeder brauchen den Container nicht.
+        for e in bau.matrix("alle", "prism")["include"]:
+            self.assertEqual(e["container"], "", e["variante"])
+
+    def test_vulkan_nur_in_cpu_varianten_des_eigenen_baus(self):
+        with mock.patch.object(bau, "VULKAN_IN_CPU", True):
+            gewollt = {e["variante"]: e["vulkan"]
+                       for e in bau.matrix("alle", "eigen")["include"]}
+            self.assertEqual(gewollt, {"win-cpu": True, "linux-cpu": True, "win-cuda": False,
+                                       "linux-cuda": False, "macos-arm64": False})
+            # PrismMLs Pakete bringen ihr Vulkan mit: kein SDK noetig.
+            self.assertFalse(any(e["vulkan"] for e in bau.matrix("alle", "prism")["include"]))
+        with mock.patch.object(bau, "VULKAN_IN_CPU", False):
+            self.assertFalse(any(e["vulkan"] for e in bau.matrix("alle", "eigen")["include"]))
+            self.assertNotIn("-DGGML_VULKAN=ON", bau.cmake_argumente("linux-cpu"))
+
+    def _archiv(self, variante):
+        os.makedirs(os.path.join(self.tmp, "dist"))
+        pfad = os.path.join(self.tmp, "dist", bau.paket_name(variante))
+        with zipfile.ZipFile(pfad, "w") as z:
+            z.writestr("llama-server.exe", b"exe")
+            z.writestr("llama.dll", b"dll")
+        return pfad
+
+    def test_startprobe_aus_dem_ausgepackten_archiv(self):
+        paket = self._archiv("win-cpu")
+        ordner = os.path.join(self.tmp, "probe")
+        aufrufe = []
+
+        def ausfuehren(befehl, **kw):
+            aufrufe.append(befehl)
+            self.assertTrue(os.path.isfile(os.path.join(ordner, "llama.dll")))
+            return mock.Mock(returncode=0, stderr="", stdout="version: 0.7.0-dev (build 12303, commit ba8becb)\n"
+                                                  "built with MSVC for Windows AMD64\n")
+        zeile = bau.startprobe(paket, ordner, ausfuehren=ausfuehren)
+        self.assertEqual(aufrufe, [[os.path.join(ordner, "llama-server.exe"), "--version"]])
+        self.assertIn("build 12303, commit ba8becb", zeile)
+
+    def test_startprobe_mit_fremdem_stand_scheitert(self):
+        paket = self._archiv("win-cpu")
+        for ausgabe in ("version: 0 (build 0, commit unknown)\n", ""):
+            with self.assertRaises(RuntimeError):
+                bau.startprobe(paket, os.path.join(self.tmp, "p%d" % len(ausgabe)),
+                               ausfuehren=lambda b, **kw: mock.Mock(returncode=0, stdout=ausgabe, stderr=""))
+        with self.assertRaises(RuntimeError):
+            bau.startprobe(paket, os.path.join(self.tmp, "rc"), ausfuehren=lambda b, **kw: mock.Mock(
+                returncode=1, stderr="", stdout="version: 0.7.0-dev (build 12303, commit ba8becb)\n"))
+
+    def test_packen_erst_nach_der_strukturpruefung(self):
+        schritte = []
+        with mock.patch.object(bau, "strukturen_pruefen", return_value=["llama_foo fehlt"]), \
+                mock.patch.object(bau, "bauen", side_effect=lambda *a: schritte.append("bauen")):
+            rc = bau.main(["--packen", "--variante", "win-cpu", "--bau", self.tmp, "--aus", "d"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(schritte, [])
+        with mock.patch.object(bau, "strukturen_pruefen", return_value=[]), \
+                mock.patch.object(bau, "bauen", side_effect=lambda *a: schritte.append("bauen")), \
+                mock.patch.object(bau, "packen",
+                                  side_effect=lambda *a: schritte.append("packen") or ("a", "r")):
+            rc = bau.main(["--packen", "--variante", "win-cpu", "--bau", self.tmp, "--aus", "d"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(schritte, ["bauen", "packen"])
+
+    def test_packen_braucht_variante_bau_und_aus(self):
+        for fehlt in (["--bau", "b", "--aus", "d"], ["--variante", "win-cpu", "--aus", "d"],
+                      ["--variante", "win-cpu", "--bau", "b"]):
+            with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                bau.main(["--packen"] + fehlt)
 
 
 if __name__ == "__main__":

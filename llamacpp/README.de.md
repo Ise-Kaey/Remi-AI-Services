@@ -9,7 +9,8 @@ Quantisierungstypen der Bonsai-Modelle (PQ2_0, PTQ1_0, PQ1_0) richtig.
 Upstream-llama.cpp kennt sie nicht oder lädt sie und liefert ohne Warnung
 Wortsalat.
 
-Der `llama-server` aus demselben Bau folgt mit Schritt 2 unten.
+Der eigene Bau (Schritt 2) liefert je Variante den `llama-server` und das Rad
+aus EINEM CMake-Lauf: beide tragen byte-gleich dieselben Bibliotheken.
 
 ## Stand
 
@@ -23,11 +24,21 @@ Der `llama-server` aus demselben Bau folgt mit Schritt 2 unten.
 | Variante | Rechnet auf | Plattform des Rads |
 |---|---|---|
 | `win-cuda` | NVIDIA (CUDA 12.x), CPU | `win_amd64` |
-| `win-cpu` | CPU (alle x86-Varianten, beim Start wird die passende gewählt) | `win_amd64` |
-| `linux-cuda` | NVIDIA (CUDA 12.8), CPU | `manylinux_2_34_x86_64` (Schritt 1) |
-| `linux-cpu` | CPU | `manylinux_2_34_x86_64` (Schritt 1) |
+| `win-cpu` | CPU (alle x86-Varianten, beim Start wird die passende gewählt), Vulkan | `win_amd64` |
+| `linux-cuda` | NVIDIA (CUDA 12.8), CPU | `manylinux_2_28_x86_64` (Schritt 1: `manylinux_2_34`) |
+| `linux-cpu` | CPU, Vulkan | `manylinux_2_28_x86_64` (Schritt 1: `manylinux_2_34`) |
 | `macos-arm64` | Metal, CPU | `macosx_14_0_arm64` |
-| `win-vulkan`, `linux-vulkan` | Vulkan, nur Schritt 1: entscheidet, ob Vulkan in die CPU-Varianten kommt | wie oben |
+| `win-vulkan`, `linux-vulkan` | Vulkan, nur Schritt 1: Messräder, nach denen Vulkan in die CPU-Varianten kam | wie oben |
+
+Vulkan in den CPU-Varianten: ggml lädt das Backend nur, wenn ein
+Vulkan-Treiber da ist; sonst rechnet die CPU. Gemessen auf einer NVIDIA-Karte
+(win-vulkan, 20 von 20 richtig).
+
+Server-Archiv: `llamacpp-<commit7>-b<bau>-<variante>.zip` (Windows) bzw.
+`.tar.gz`, flach: `llama-server`, die Bibliotheken (dieselben wie im Rad, dazu
+`llama-common` und `llama-server-impl`), unter Windows die
+MSVC-Laufzeit, unter Linux `libgomp`, `LICENSE-*`, `HINWEIS.txt` und
+`.manifest.json` mit der Prüfsumme jeder Datei. Keine symbolischen Links.
 
 Radname: `llama_cpp_python-0.3.38+prism.b12303.ba8becb.<art>.b<bau>-py3-none-<plattform>.whl`,
 `<art>` ist `cu124`/`cu128`, `cpu`, `vulkan` oder `metal`. Der Python-Tag ist
@@ -60,8 +71,9 @@ Modell rechnet dann auf der CPU. `llama_cpp.llama_supports_gpu_offload()`
 sagt, ob eine GPU rechnet.
 
 Mindestsysteme: Windows 10 x64 mit der Microsoft-Visual-C++-Laufzeit
-2015–2022; Linux x64 mit glibc 2.34 (Schritt 1, PrismMLs Pakete; der eigene
-Bau zielt auf 2.28); macOS 14 auf Apple Silicon. CUDA braucht einen
+2015–2022; Linux x64 mit glibc 2.28 (Debian 11, RHEL 8; der Bau läuft im
+Container `manylinux_2_28`, Schritt 1 brauchte 2.34); macOS 14 auf Apple
+Silicon. CUDA braucht einen
 NVIDIA-Treiber für CUDA 12.
 
 ## Was der Bau prüft
@@ -83,6 +95,11 @@ Kein Rad verlässt den Bau ungeprüft:
    zurückliest, und (wo der Runner rechnen kann) eine feste Frage an
    Ternary-Bonsai-2-4B (PQ2_0), die richtig beantwortet werden muss. „Laden
    ist nicht rechnen.“
+4. **Startprobe** (eigener Bau): das Server-Archiv wird ausgepackt,
+   `llama-server --version` muss starten und PrismMLs Stand melden
+   (`build 12303, commit ba8becb`). Unter Linux darf keine Bibliothek mehr
+   als glibc 2.28 verlangen und nichts außer glibc, der C++-Laufzeit, CUDA
+   (cuda) und libvulkan (cpu) vom System nehmen.
 
 ## Änderungen an der Bindung
 
@@ -112,7 +129,14 @@ ihn an PrismMLs `llama.h` an:
 python llamacpp/bau.py --strukturen --bau build/pruef
 python llamacpp/bau.py --rad --herkunft prism --variante win-cpu --lib <Ordner mit llama.dll> --aus dist
 python llamacpp/bau.py --venv-probe dist/llama_cpp_python-...whl --modell Ternary-Bonsai-2-4B-PQ2_0.gguf
+python llamacpp/bau.py --packen --variante win-cpu --bau build/win-cpu --aus dist
+python llamacpp/bau.py --startprobe build/probe --variante win-cpu --aus dist
 ```
+
+`--packen` ist der eigene Bau: Strukturprüfung, CMake-Lauf mit Ninja,
+Server-Archiv und Rad. Braucht CMake, Ninja und den Compiler, für `cuda` das
+CUDA-Toolkit 12.8, für Vulkan in `win-cpu`/`linux-cpu` `glslc` und die
+SPIRV-Header (Vulkan-SDK).
 
 Die Strukturprüfung braucht einen C++-Compiler (unter Windows in `vcvars64`).
 `--erneuern` holt die Quellkopien neu (braucht git).

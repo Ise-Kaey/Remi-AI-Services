@@ -98,6 +98,15 @@ class TestForgejoWorkflow(unittest.TestCase):
                          "qwentts-2edb35f-bx2-linux"):
             self.assertIsNone(regel.search(schlecht), schlecht)
 
+    def test_llamacpp_tag_wird_nachgetragen(self):
+        from tests import _laden as _modul
+        bau = _modul("llamacpp_bau_fj", "llamacpp", "bau.py")
+        muster = re.search(r"\[\[ \"\$tag\" =~ (\S+) \]\]", _laeufe(self.wf))
+        assert muster is not None
+        regel = re.compile(muster.group(1).strip("'\""))
+        for system in bau.SYSTEME:
+            self.assertRegex(bau.tag(system), regel)
+
     def test_ein_fehler_haelt_die_anderen_tags_nicht_auf(self):
         # Jeder Tag wird versucht; der Lauf wird erst am Ende rot.
         laeufe = _laeufe(self.wf)
