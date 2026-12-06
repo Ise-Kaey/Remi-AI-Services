@@ -8,8 +8,10 @@ veroeffentlicht wird, kein Ausdruck in einer Shellzeile, die Messraeder aus
 PrismMLs Paketen (Schritt 1) werden nie veroeffentlicht, und kein Rad
 verlaesst den Lauf ohne Strukturpruefung und venv-Probe.
 """
+import ast
 import os
 import re
+import sys
 import unittest
 from typing import Any
 
@@ -18,6 +20,7 @@ import yaml
 from tests import WURZEL, _laden
 
 bau = _laden("llamacpp_bau_wf", "llamacpp", "bau.py")
+strukturen = _laden("llamacpp_strukturen_wf", "llamacpp", "strukturen.py")
 
 DATEI = os.path.join(WURZEL, ".github", "workflows", "llamacpp.yml")
 
@@ -148,6 +151,51 @@ class TestLlamacppWorkflow(unittest.TestCase):
         # Die Forgejo-Adresse kommt nur aus dem Secret.
         hosts = set(re.findall(r"https://([A-Za-z0-9.-]+)", self.text))
         self.assertEqual(hosts, set())
+
+
+def _installiert(schritte) -> str:
+    return " ".join(s.get("run", "") for s in schritte if "pip install" in s.get("run", ""))
+
+
+class TestPaketeDerBindung(unittest.TestCase):
+    """Die Strukturpruefung importiert die gepatchte Bindung, und die braucht
+    typing_extensions. Die Remi-Laufzeit hat es, der Runner nicht: der erste
+    Lauf der Suite nach dem Push (06.12.2026) scheiterte mit 8 Fehlern
+    "No module named 'typing_extensions'"."""
+
+    def test_pakete_decken_die_importe_der_bindung(self):
+        ordner = os.path.join(WURZEL, "llamacpp", "bindung", "llama_cpp")
+        fremd = set()
+        for datei in ("llama_cpp.py", "_ctypes_extensions.py"):
+            with open(os.path.join(ordner, datei), encoding="utf-8") as f:
+                baum = ast.parse(f.read())
+            for knoten in ast.walk(baum):
+                if isinstance(knoten, ast.Import):
+                    namen = [a.name for a in knoten.names]
+                elif isinstance(knoten, ast.ImportFrom) and not knoten.level:
+                    namen = [knoten.module or ""]
+                else:
+                    continue
+                for name in namen:
+                    oben = name.split(".")[0]
+                    if oben not in sys.stdlib_module_names and oben not in (
+                            "llama_cpp", "__future__"):
+                        fremd.add(oben.replace("_", "-"))
+        self.assertEqual(fremd, set(strukturen.BINDUNG_PAKETE))
+
+    def test_suite_installiert_sie(self):
+        with open(os.path.join(WURZEL, ".github", "workflows", "tests.yml"),
+                  encoding="utf-8") as f:
+            schritte = yaml.safe_load(f)["jobs"]["tests"]["steps"]
+        for paket in strukturen.BINDUNG_PAKETE:
+            self.assertIn(paket, _installiert(schritte))
+
+    def test_bau_installiert_sie_vor_der_strukturpruefung(self):
+        schritte = _laden_wf()["jobs"]["bauen"]["steps"]
+        erste = next(i for i, s in enumerate(schritte)
+                     if (s.get("name") or "").startswith("Strukturpruefung"))
+        for paket in strukturen.BINDUNG_PAKETE:
+            self.assertIn(paket, _installiert(schritte[:erste]))
 
 
 class TestRauchmodellLaden(unittest.TestCase):

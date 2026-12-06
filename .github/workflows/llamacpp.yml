@@ -94,6 +94,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Die Strukturpruefung laedt die Bindung (llamacpp/strukturen.py,
+      # BINDUNG_PAKETE).
+      - name: Pakete der Bindung
+        run: python -m pip install typing-extensions
+
       # vswhere MIT -requires: ohne waehlt es eine Visual-Studio-Ausgabe ohne
       # C++-Werkzeuge, und vcvars64.bat fehlt dort.
       - name: Strukturpruefung (Windows)

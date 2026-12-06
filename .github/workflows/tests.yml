@@ -1,5 +1,6 @@
 # Die Suite dieses Repos: Bauskripte, Workflows, Werkzeug. Kein Compiler,
-# kein Netz ausser dem Python-Paket fuer YAML.
+# kein Netz ausser den Python-Paketen fuer YAML und fuer die Bindung von
+# llama-cpp-python (llamacpp/strukturen.py, BINDUNG_PAKETE).
 
 name: tests
 
@@ -24,8 +25,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: PyYAML
-        run: python -m pip install pyyaml
+      - name: Pakete
+        run: python -m pip install pyyaml typing-extensions
 
       - name: Suite
         run: python -m unittest discover -s tests -t . -v

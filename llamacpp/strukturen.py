@@ -63,6 +63,12 @@ class _Bibliothek:
         return funktion
 
 
+#: Fremde Pakete, die bindung_laden braucht (pip-Namen). Jeder Lauf, der die
+#: Bindung laedt -- Suite und Strukturpruefung --, muss sie installieren;
+#: ein Test haelt die Liste gleich mit den Importen der Bindung.
+BINDUNG_PAKETE = ("typing-extensions",)
+
+
 def _llama_module() -> dict:
     return {n: m for n, m in sys.modules.items()
             if n == "llama_cpp" or n.startswith("llama_cpp.")}
