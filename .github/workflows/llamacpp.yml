@@ -1,0 +1,176 @@
+# llama-cpp-python-Raeder (und mit Schritt 2 den llama-server) aus PrismMLs
+# llama.cpp -- je System ein Release.
+#
+# Stand, Varianten, Tags und Radnamen stehen in llamacpp/bau.py. Dieser
+# Workflow ruft nur das Skript -- lokal baut man genauso.
+#
+# NUR VON HAND (Actions -> llamacpp -> Run workflow). "herkunft":
+#
+#   prism  Schritt 1: die Bibliotheken aus PrismMLs fertigen Release-Paketen,
+#          dazu die gepatchte Bindung. Messraeder (Bau 0) fuer die Messung auf
+#          echter Hardware -- bleiben Artefakte des Laufs, NIE ein Release.
+#   eigen  Schritt 2: eigener CMake-Bau (folgt).
+#
+# Kein Rad verlaesst den Lauf ungeprueft: erst die Strukturpruefung (passt
+# die Bindung zu PrismMLs llama.h?), dann das Rad mit Unversehrtheitspruefung
+# (CRC, RECORD), dann die venv-Probe -- frische venv, pip install mit den
+# Abhaengigkeiten aus PyPI, Selbsttest der Vorgabewerte und, wo der Runner
+# rechnen kann, eine feste Frage an Bonsai-2-4B. CUDA und Vulkan haben auf den
+# Runnern keinen Treiber: dort nur Laden und Selbsttest.
+#
+# KEIN ${{ }} IN run-ZEILEN: alles geht ueber env (tests/test_llamacpp_workflow.py).
+#
+# checkout MINDESTENS v6.0.3: dieses Repo hat das Objektformat SHA-256
+# (actions/checkout#2439).
+
+name: llamacpp
+
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: Welche Systeme bauen
+        type: choice
+        options: [alle, windows, linux, macos]
+        default: alle
+      herkunft:
+        description: "prism: Messraeder aus PrismMLs Paketen; eigen: eigener Bau"
+        type: choice
+        options: [prism, eigen]
+        default: prism
+      veroeffentlichen:
+        description: Je System ein Release llamacpp-<commit7>-b<bau>-<system> anlegen (nur eigen)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: llamacpp
+  cancel-in-progress: false
+
+jobs:
+  auswahl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      varianten: ${{ steps.matrix.outputs.varianten }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: llamacpp/bau.py
+          sparse-checkout-cone-mode: false
+
+      - id: matrix
+        env:
+          SYSTEM: ${{ inputs.system }}
+          HERKUNFT: ${{ inputs.herkunft }}
+        run: |
+          echo "varianten=$(python3 llamacpp/bau.py --matrix "$SYSTEM" --herkunft "$HERKUNFT")" >> "$GITHUB_OUTPUT"
+
+  bauen:
+    needs: auswahl
+    name: ${{ matrix.variante }}
+    # Linux auf ubuntu-22.04: PrismMLs Pakete brauchen glibc 2.34 (dort 2.35).
+    runs-on: ${{ matrix.system == 'windows' && 'windows-2022' || matrix.system == 'linux' && 'ubuntu-22.04' || 'macos-26' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.auswahl.outputs.varianten) }}
+    env:
+      VARIANTE: ${{ matrix.variante }}
+      HERKUNFT: ${{ inputs.herkunft }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      # vswhere MIT -requires: ohne waehlt es eine Visual-Studio-Ausgabe ohne
+      # C++-Werkzeuge, und vcvars64.bat fehlt dort.
+      - name: Strukturpruefung (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat"
+          python llamacpp\bau.py --strukturen --bau "%RUNNER_TEMP%\pruef"
+
+      - name: Strukturpruefung (Linux, Mac)
+        if: runner.os != 'Windows'
+        run: |
+          python llamacpp/bau.py --strukturen --bau "$RUNNER_TEMP/pruef"
+
+      # --rad prueft die Strukturen noch einmal selbst (Pflicht vor jedem
+      # Rad) und braucht deshalb auch hier den Compiler.
+      - name: Rad packen (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat"
+          python llamacpp\bau.py --rad --herkunft %HERKUNFT% --variante %VARIANTE% --bau "%RUNNER_TEMP%\bau" --aus dist
+
+      - name: Rad packen (Linux, Mac)
+        if: runner.os != 'Windows'
+        run: |
+          python llamacpp/bau.py --rad --herkunft "$HERKUNFT" --variante "$VARIANTE" --bau "$RUNNER_TEMP/bau" --aus dist
+
+      # Der Schluessel traegt die Summe: ein anderes Modell, ein anderer Cache.
+      - uses: actions/cache@v6
+        if: ${{ !contains(matrix.variante, 'cuda') && !contains(matrix.variante, 'vulkan') }}
+        with:
+          path: ${{ runner.temp }}/rauchmodell
+          key: rauchmodell-d406b1e912c0d2a4c124ad10bf38a76ae662fdc4d24b176451403dc7b7f30409
+
+      - name: Rauchmodell
+        if: ${{ !contains(matrix.variante, 'cuda') && !contains(matrix.variante, 'vulkan') }}
+        shell: bash
+        run: |
+          pfad=$(python llamacpp/bau.py --rauchmodell "$RUNNER_TEMP/rauchmodell" | tail -n 1)
+          echo "RAUCHMODELL=$pfad" >> "$GITHUB_ENV"
+
+      - name: Rauchtest
+        if: ${{ !contains(matrix.variante, 'cuda') && !contains(matrix.variante, 'vulkan') }}
+        shell: bash
+        run: |
+          rad=$(ls dist/llama_cpp_python-*.whl)
+          python llamacpp/bau.py --venv-probe "$rad" --modell "$RAUCHMODELL"
+
+      - name: Nur laden
+        if: ${{ contains(matrix.variante, 'cuda') || contains(matrix.variante, 'vulkan') }}
+        shell: bash
+        run: |
+          rad=$(ls dist/llama_cpp_python-*.whl)
+          python llamacpp/bau.py --venv-probe "$rad"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.variante }}
+          path: |
+            dist/llama_cpp_python-*
+            dist/*.sha256
+          if-no-files-found: error
+
+  # Nur der eigene Bau wird veroeffentlicht; die Messraeder aus PrismMLs
+  # Paketen nie. Die Schritte folgen mit dem eigenen Bau (Schritt 2).
+  veroeffentlichen:
+    needs: bauen
+    if: inputs.veroeffentlichen && inputs.herkunft == 'eigen'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Noch nicht gebaut
+        run: |
+          echo "Veroeffentlichen kommt mit dem eigenen Bau (Schritt 2)."
+          exit 1

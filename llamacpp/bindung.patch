@@ -1,0 +1,490 @@
+diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
+index 90c7a54..2191996 100644
+--- a/llama_cpp/llama_cpp.py
++++ b/llama_cpp/llama_cpp.py
+@@ -43,6 +43,43 @@ _base_path = (
+ # Load the library
+ _lib = load_shared_library(_lib_base_name, _base_path)
+ 
++
++# PrismML (prism-b12303-ba8becb) und der Bau in Remi-AI-Services nutzen
++# GGML_BACKEND_DL: CPU-Varianten, CUDA, Metal und Vulkan sind eigene
++# Bibliotheken, die ggml erst auf Anruf laedt. Ohne diesen Aufruf scheitert
++# jedes Modell an "no backends are loaded". Ein Bau ohne GGML_BACKEND_DL hat
++# seine Backends schon registriert -- dann geschieht nichts. ggml laedt in
++# Release-Bauten STUMM: bleibt danach kein Backend (fehlt z. B. libomp.dll),
++# ist das hier ein lauter Fehler statt eines Raetsels beim ersten Modell.
++_GGML_NAMEN = {
++    "win32": ("ggml.dll",),
++    "darwin": ("libggml.0.dylib", "libggml.dylib"),
++}
++
++
++def _ggml_backends_laden(base_path: pathlib.Path) -> bool:
++    import sys
++
++    for name in _GGML_NAMEN.get(sys.platform, ("libggml.so.0", "libggml.so")):
++        pfad = base_path / name
++        if not pfad.exists():
++            continue
++        ggml = ctypes.CDLL(str(pfad), mode=ctypes.RTLD_GLOBAL)
++        ggml.ggml_backend_reg_count.argtypes = []
++        ggml.ggml_backend_reg_count.restype = ctypes.c_size_t
++        if ggml.ggml_backend_reg_count() > 0:
++            return False
++        ggml.ggml_backend_load_all_from_path.argtypes = [ctypes.c_char_p]
++        ggml.ggml_backend_load_all_from_path.restype = None
++        ggml.ggml_backend_load_all_from_path(str(base_path).encode("utf-8"))
++        if ggml.ggml_backend_reg_count() == 0:
++            raise RuntimeError("no ggml backend could be loaded from %s" % base_path)
++        return True
++    return False
++
++
++_ggml_backends_laden(_base_path)
++
+ ctypes_function = ctypes_function_for_shared_library(_lib)
+ 
+ 
+@@ -91,7 +128,12 @@ def _warn_deprecated(symbol: str, hint: str) -> None:
+ #     GGML_TYPE_NVFP4   = 40,
+ #     GGML_TYPE_Q1_0    = 41,
+ #     GGML_TYPE_Q2_0    = 42,
+-#     GGML_TYPE_COUNT   = 43,
++#     // PrismML (prism-b12303-ba8becb)
++#     GGML_TYPE_PQ2_0   = 142,
++#     GGML_TYPE_PTQ1_0  = 143,
++#     GGML_TYPE_PQ1_0   = 144,
++#     GGML_TYPE_PQ2_0M  = 145,
++#     GGML_TYPE_COUNT   = 146,
+ # };
+ GGML_TYPE_F32 = 0
+ GGML_TYPE_F16 = 1
+@@ -125,7 +167,12 @@ GGML_TYPE_MXFP4 = 39
+ GGML_TYPE_NVFP4 = 40
+ GGML_TYPE_Q1_0 = 41
+ GGML_TYPE_Q2_0 = 42
+-GGML_TYPE_COUNT = 43
++# PrismML (prism-b12303-ba8becb)
++GGML_TYPE_PQ2_0 = 142
++GGML_TYPE_PTQ1_0 = 143
++GGML_TYPE_PQ1_0 = 144
++GGML_TYPE_PQ2_0M = 145
++GGML_TYPE_COUNT = 146
+ 
+ # from ggml-backend.h
+ # typedef bool (*ggml_backend_sched_eval_callback)(struct ggml_tensor * t, bool ask, void * user_data);
+@@ -163,13 +210,13 @@ LLAMA_FILE_MAGIC_GGSQ = 0x67677371
+ 
+ # define LLAMA_SESSION_MAGIC   LLAMA_FILE_MAGIC_GGSN
+ LLAMA_SESSION_MAGIC = LLAMA_FILE_MAGIC_GGSN
+-# define LLAMA_SESSION_VERSION 10
+-LLAMA_SESSION_VERSION = 10
++# define LLAMA_SESSION_VERSION 11
++LLAMA_SESSION_VERSION = 11
+ 
+ # define LLAMA_STATE_SEQ_MAGIC   LLAMA_FILE_MAGIC_GGSQ
+ LLAMA_STATE_SEQ_MAGIC = LLAMA_FILE_MAGIC_GGSQ
+-# define LLAMA_STATE_SEQ_VERSION 3
+-LLAMA_STATE_SEQ_VERSION = 3
++# define LLAMA_STATE_SEQ_VERSION 4
++LLAMA_STATE_SEQ_VERSION = 4
+ 
+ # struct llama_vocab;
+ llama_vocab_p = NewType("llama_vocab_p", int)
+@@ -460,6 +507,11 @@ LLAMA_FTYPE_MOSTLY_MXFP4_MOE = 38
+ LLAMA_FTYPE_MOSTLY_NVFP4 = 39
+ LLAMA_FTYPE_MOSTLY_Q1_0 = 40
+ LLAMA_FTYPE_MOSTLY_Q2_0 = 41
++# PrismML (prism-b12303-ba8becb): F8_E4M3 = 42 fehlt dort, dafuer die Prism-Typen.
++LLAMA_FTYPE_MOSTLY_PQ2_0 = 141
++LLAMA_FTYPE_MOSTLY_PQ2_0_LEGACY = 142
++LLAMA_FTYPE_MOSTLY_PTQ1_0 = 143
++LLAMA_FTYPE_MOSTLY_PQ1_0 = 144
+ LLAMA_FTYPE_GUESSED = 1024
+ 
+ # enum llama_rope_scaling_type {
+@@ -558,21 +610,6 @@ LLAMA_CONTEXT_TYPE_DEFAULT = 0
+ LLAMA_CONTEXT_TYPE_MTP = 1
+ 
+ 
+-# // the head on the block of a DFlash draft model
+-# enum llama_dflash_variant {
+-#     LLAMA_DFLASH_VARIANT_NONE     = -1, // not a DFlash draft model
+-#     LLAMA_DFLASH_VARIANT_DFLASH   = 0,
+-#     LLAMA_DFLASH_VARIANT_DFLASH2  = 1,
+-#     LLAMA_DFLASH_VARIANT_DSPARK   = 2,
+-#     LLAMA_DFLASH_VARIANT_LILICORR = 3,
+-# };
+-LLAMA_DFLASH_VARIANT_NONE = -1
+-LLAMA_DFLASH_VARIANT_DFLASH = 0
+-LLAMA_DFLASH_VARIANT_DFLASH2 = 1
+-LLAMA_DFLASH_VARIANT_DSPARK = 2
+-LLAMA_DFLASH_VARIANT_LILICORR = 3
+-
+-
+ # typedef struct llama_token_data {
+ #     llama_token id; // token id
+ #     float logit;    // log-odds of the token
+@@ -837,6 +874,9 @@ class llama_model_imatrix_data(ctypes.Structure):
+ 
+ 
+ # struct llama_model_params {
++#     // Opt-in DSpark head borrowing (PrismML).
++#     const struct llama_model * dspark_head_source;
++
+ #     // NULL-terminated list of devices to use for offloading (if NULL, all available devices are used)
+ #     ggml_backend_dev_t * devices;
+ 
+@@ -879,6 +919,7 @@ class llama_model_params(ctypes.Structure):
+     """Parameters for llama_model
+ 
+     Attributes:
++        dspark_head_source (ctypes.c_void_p): opt-in DSpark head borrowing (PrismML), NULL = off
+         devices (ctypes.Array[ggml_backend_dev_t]): NULL-terminated list of devices to use for offloading (if NULL, all available devices are used)
+         tensor_buft_overrides (ctypes.Array[llama_model_tensor_buft_override]): NULL-terminated list of buffer types to use for tensors that match a pattern
+         n_gpu_layers (int): number of layers to store in VRAM, a negative value means all layers
+@@ -898,6 +939,7 @@ class llama_model_params(ctypes.Structure):
+         load_mtp (bool): whether to load MTP layers"""
+ 
+     if TYPE_CHECKING:
++        dspark_head_source: ctypes.c_void_p
+         devices: CtypesArray[ctypes.c_void_p]  # NOTE: unused
+         tensor_buft_overrides: CtypesArray[
+             llama_model_tensor_buft_override
+@@ -919,6 +961,7 @@ class llama_model_params(ctypes.Structure):
+         load_mtp: bool
+ 
+     _fields_ = [
++        ("dspark_head_source", ctypes.c_void_p),  # PrismML
+         ("devices", ctypes.c_void_p),  # NOTE: unnused
+         ("tensor_buft_overrides", ctypes.c_void_p),  # NOTE: unused
+         ("n_gpu_layers", ctypes.c_int32),
+@@ -981,6 +1024,7 @@ class llama_sampler_seq_config(ctypes.Structure):
+ #     float    yarn_beta_fast;   // YaRN low correction dim
+ #     float    yarn_beta_slow;   // YaRN high correction dim
+ #     uint32_t yarn_orig_ctx;    // YaRN original context size
++#     float    defrag_thold;     // [DEPRECATED] defragment the KV cache if holes/size > thold, <= 0 disabled (default)
+ 
+ #     ggml_backend_sched_eval_callback cb_eval;
+ #     void * cb_eval_user_data;
+@@ -1038,12 +1082,13 @@ class llama_context_params(ctypes.Structure):
+         yarn_beta_fast (float): YaRN low correction dim
+         yarn_beta_slow (float): YaRN high correction dim
+         yarn_orig_ctx (int): YaRN original context size
++        defrag_thold (float): [DEPRECATED] defragment the KV cache if holes/size > thold, <= 0 disabled (default)
+         cb_eval (ggml_backend_sched_eval_callback): callback for scheduling eval
+         cb_eval_user_data (ctypes.ctypes.c_void_p): user data for cb_eval
+         type_k (int): data type for K cache
+         type_v (int): data type for V cache
+         moe_cache_size (int): device cache size in bytes for host-resident MoE experts
+-        moe_cache_cpu_share (float): share of MoE cache misses computed on the CPU
++        path_kv_mean_center (bytes): per-layer K-cache mean-centering bias file (GGUF), NULL = off (PrismML)
+         abort_callback (ggml_abort_callback): abort callback if it returns true, execution of llama_decode() will be aborted
+         abort_callback_data (ctypes.ctypes.c_void_p): data for abort_callback
+         embeddings (bool): if true, extract embeddings (together with logits)
+@@ -1079,12 +1124,13 @@ class llama_context_params(ctypes.Structure):
+         yarn_beta_fast: float
+         yarn_beta_slow: float
+         yarn_orig_ctx: int
++        defrag_thold: float
+         cb_eval: Callable[[ctypes.c_void_p, bool], bool]
+         cb_eval_user_data: ctypes.c_void_p
+         type_k: int
+         type_v: int
+         moe_cache_size: int
+-        moe_cache_cpu_share: float
++        path_kv_mean_center: Optional[bytes]
+         abort_callback: Callable[[ctypes.c_void_p], bool]
+         abort_callback_data: ctypes.c_void_p
+         embeddings: bool
+@@ -1119,12 +1165,13 @@ class llama_context_params(ctypes.Structure):
+         ("yarn_beta_fast", ctypes.c_float),
+         ("yarn_beta_slow", ctypes.c_float),
+         ("yarn_orig_ctx", ctypes.c_uint32),
++        ("defrag_thold", ctypes.c_float),  # PrismML
+         ("cb_eval", ggml_backend_sched_eval_callback),
+         ("cb_eval_user_data", ctypes.c_void_p),
+         ("type_k", ctypes.c_int),
+         ("type_v", ctypes.c_int),
++        ("path_kv_mean_center", ctypes.c_char_p),  # PrismML
+         ("moe_cache_size", ctypes.c_size_t),
+-        ("moe_cache_cpu_share", ctypes.c_float),
+         ("abort_callback", ggml_abort_callback),
+         ("abort_callback_data", ctypes.c_void_p),
+         ("embeddings", ctypes.c_bool),
+@@ -1932,26 +1979,6 @@ def llama_model_meta_val_str_by_index(
+ # // - tokenizer.tts_dict.*
+ 
+ 
+-# // Get the number of elements, or -1 if there is no such array
+-# LLAMA_API int32_t llama_model_meta_arr_n(const struct llama_model * model, const char * key);
+-@ctypes_function(
+-    "llama_model_meta_arr_n", [llama_model_p_ctypes, ctypes.c_char_p], ctypes.c_int32
+-)
+-def llama_model_meta_arr_n(model: llama_model_p, key: bytes, /) -> int: ...
+-
+-
+-# // Get element i, owned by the model; None if not found
+-# LLAMA_API const char * llama_model_meta_arr_str(const struct llama_model * model, const char * key, int32_t i);
+-@ctypes_function(
+-    "llama_model_meta_arr_str",
+-    [llama_model_p_ctypes, ctypes.c_char_p, ctypes.c_int32],
+-    ctypes.c_char_p,
+-)
+-def llama_model_meta_arr_str(
+-    model: llama_model_p, key: bytes, i: int, /
+-) -> Optional[bytes]: ...
+-
+-
+ # // Get a string describing the model type
+ # LLAMA_API int32_t llama_model_desc(const struct llama_model * model, char * buf, size_t buf_size);
+ @ctypes_function(
+@@ -2091,41 +2118,6 @@ def llama_model_quantize(
+ # //
+ 
+ 
+-# // the DFlash variant the model loader picked from the head of the draft
+-# LLAMA_API enum llama_dflash_variant llama_model_dflash_variant(const struct llama_model * model);
+-@ctypes_function("llama_model_dflash_variant", [llama_model_p_ctypes], ctypes.c_int)
+-def llama_model_dflash_variant(model: llama_model_p, /) -> int: ...
+-
+-
+-# // DFlash2 selector: number of candidate tokens the draft keeps per block position from its logits
+-# // (the packed lattice also holds the top_k x top_k pairwise transition scores); 0 if the model has no selector head
+-# LLAMA_API int32_t llama_model_dflash_selector_top_k(const struct llama_model * model);
+-@ctypes_function(
+-    "llama_model_dflash_selector_top_k", [llama_model_p_ctypes], ctypes.c_int32
+-)
+-def llama_model_dflash_selector_top_k(model: llama_model_p, /) -> int: ...
+-
+-
+-# // returns pointer to the target-model layer indices
+-# LLAMA_API const int32_t * llama_model_target_layer_ids  (const struct llama_model * model);
+-@ctypes_function(
+-    "llama_model_target_layer_ids",
+-    [llama_model_p_ctypes],
+-    ctypes.POINTER(ctypes.c_int32),
+-)
+-def llama_model_target_layer_ids(
+-    model: llama_model_p, /
+-) -> CtypesPointer[ctypes.c_int32]: ...
+-
+-
+-# // returns the number of extracted layers from target model
+-# LLAMA_API uint32_t        llama_model_target_layer_ids_n(const struct llama_model * model);
+-@ctypes_function(
+-    "llama_model_target_layer_ids_n", [llama_model_p_ctypes], ctypes.c_uint32
+-)
+-def llama_model_target_layer_ids_n(model: llama_model_p, /) -> int: ...
+-
+-
+ # //
+ # // Adapters
+ # //
+@@ -3263,33 +3255,6 @@ def llama_batch_ext_set_embd_state(
+ ) -> bool: ...
+ 
+ 
+-# // Add an entry whose embedding is row `row` of the layer input device buffer of ctx_other.
+-# // All entries of the batch must be of this kind. Positions are set with llama_batch_ext_set_pos(), n_pos_per_embd of them.
+-# // Returns the batch index (>= 0), or the llama_batch_ext_add() error codes.
+-# LLAMA_API int32_t llama_batch_ext_add_embd_row(struct llama_batch_ext * batch, llama_seq_id seq_id, int32_t row);
+-@ctypes_function(
+-    "llama_batch_ext_add_embd_row",
+-    [llama_batch_ext_p_ctypes, llama_seq_id, ctypes.c_int32],
+-    ctypes.c_int32,
+-)
+-def llama_batch_ext_add_embd_row(
+-    batch: llama_batch_ext_p, seq_id: int, row: int, /
+-) -> int: ...
+-
+-
+-# // The state of entry idx is row `row` of the h_nextn device buffer of the context set with llama_set_ctx_state_src().
+-# // All entries of a batch have a state row, or none.
+-# LLAMA_API bool llama_batch_ext_set_embd_state_row(struct llama_batch_ext * batch, int32_t idx, int32_t row);
+-@ctypes_function(
+-    "llama_batch_ext_set_embd_state_row",
+-    [llama_batch_ext_p_ctypes, ctypes.c_int32, ctypes.c_int32],
+-    ctypes.c_bool,
+-)
+-def llama_batch_ext_set_embd_state_row(
+-    batch: llama_batch_ext_p, idx: int, row: int, /
+-) -> bool: ...
+-
+-
+ # // Set if output embeddings should be available for the token at index idx in the batch
+ # // Note: for now, this is equivalent to setting the output logits
+ # LLAMA_API bool llama_batch_ext_set_output_embd(
+@@ -3562,163 +3527,6 @@ def llama_get_embeddings_seq(
+ # //
+ 
+ 
+-# // Set whether the context outputs nextn embeddings or not
+-# // If masked == true,  output the embeddings only for the tokens with batch.logits != 0
+-# // If masked == false, output the embeddings for all tokens in the batch regardless of batch.logits
+-# LLAMA_API void llama_set_embeddings_nextn(struct llama_context * ctx, bool value, bool masked);
+-@ctypes_function(
+-    "llama_set_embeddings_nextn",
+-    [llama_context_p_ctypes, ctypes.c_bool, ctypes.c_bool],
+-    None,
+-)
+-def llama_set_embeddings_nextn(
+-    ctx: llama_context_p, value: bool, masked: bool, /
+-) -> None: ...
+-
+-
+-# // Select which appended NextN block the DECODER_MTP graph runs (offset past
+-# // the trunk: il = n_layer() + offset). Used by the speculative NextN driver to
+-# // chain multiple trained NextN heads. Default 0 (first head).
+-# LLAMA_API void llama_set_nextn_layer_offset(struct llama_context * ctx, int32_t offset);
+-@ctypes_function(
+-    "llama_set_nextn_layer_offset", [llama_context_p_ctypes, ctypes.c_int32], None
+-)
+-def llama_set_nextn_layer_offset(ctx: llama_context_p, offset: int, /) -> None: ...
+-
+-
+-# // Get all nextn embeddings, mirroring llama_get_embeddings()
+-# LLAMA_API float * llama_get_embeddings_nextn(struct llama_context * ctx);
+-@ctypes_function(
+-    "llama_get_embeddings_nextn",
+-    [llama_context_p_ctypes],
+-    ctypes.POINTER(ctypes.c_float),
+-)
+-def llama_get_embeddings_nextn(
+-    ctx: llama_context_p, /
+-) -> CtypesPointer[ctypes.c_float]: ...
+-
+-
+-# // Get the nextn embeddings for the ith token, mirroring llama_get_embeddings_ith()
+-# LLAMA_API float * llama_get_embeddings_nextn_ith(struct llama_context * ctx, int32_t i);
+-@ctypes_function(
+-    "llama_get_embeddings_nextn_ith",
+-    [llama_context_p_ctypes, ctypes.c_int32],
+-    ctypes.POINTER(ctypes.c_float),
+-)
+-def llama_get_embeddings_nextn_ith(
+-    ctx: llama_context_p, i: int, /
+-) -> CtypesPointer[ctypes.c_float]: ...
+-
+-
+-# // Set whether the context outputs the input embeddings of a specific layer
+-# LLAMA_API void llama_set_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid, bool value);
+-@ctypes_function(
+-    "llama_set_embeddings_layer_inp",
+-    [llama_context_p_ctypes, ctypes.c_uint32, ctypes.c_bool],
+-    None,
+-)
+-def llama_set_embeddings_layer_inp(
+-    ctx: llama_context_p, lid: int, value: bool, /
+-) -> None: ...
+-
+-
+-# // Get the input embeddings of a specific layer, mirroring llama_get_embeddings()
+-# LLAMA_API float * llama_get_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid);
+-@ctypes_function(
+-    "llama_get_embeddings_layer_inp",
+-    [llama_context_p_ctypes, ctypes.c_uint32],
+-    ctypes.POINTER(ctypes.c_float),
+-)
+-def llama_get_embeddings_layer_inp(
+-    ctx: llama_context_p, lid: int, /
+-) -> CtypesPointer[ctypes.c_float]: ...
+-
+-
+-# // Write the enabled layer inputs to a device buffer [n_layer_inp*n_embd, n_batch] instead of host memory.
+-# // Row r holds the token at batch index r, layers in ascending layer id order.
+-# LLAMA_API void llama_set_embeddings_layer_inp_dev(struct llama_context * ctx, bool value);
+-@ctypes_function(
+-    "llama_set_embeddings_layer_inp_dev", [llama_context_p_ctypes, ctypes.c_bool], None
+-)
+-def llama_set_embeddings_layer_inp_dev(
+-    ctx: llama_context_p, value: bool, /
+-) -> None: ...
+-
+-
+-# // Whether decode accepts entries added with llama_batch_ext_add_embd_row()
+-# // (needs a DFlash/DSpark decoder context whose ctx_other has a layer input device buffer).
+-# LLAMA_API bool llama_supports_embd_row(const struct llama_context * ctx);
+-@ctypes_function("llama_supports_embd_row", [llama_context_p_ctypes], ctypes.c_bool)
+-def llama_supports_embd_row(ctx: llama_context_p, /) -> bool: ...
+-
+-
+-# // Write the unmasked h_nextn rows (see llama_set_embeddings_nextn) of each decode to a device buffer
+-# // [n_embd_out, n_batch + n_seq_max] instead of host memory: row r < n_batch is the token at batch index r of the last decode,
+-# // row n_batch + s is free for the caller, e.g. for seq s (see llama_set_embeddings_nextn_rows()).
+-# // Returns false if the buffer cannot be used, the rows are then extracted to host memory.
+-# LLAMA_API bool llama_set_embeddings_nextn_dev(struct llama_context * ctx, bool value);
+-@ctypes_function(
+-    "llama_set_embeddings_nextn_dev",
+-    [llama_context_p_ctypes, ctypes.c_bool],
+-    ctypes.c_bool,
+-)
+-def llama_set_embeddings_nextn_dev(ctx: llama_context_p, value: bool, /) -> bool: ...
+-
+-
+-# // Copy rows of the h_nextn device buffer to or from host memory, ordered after the last decode and its readers
+-# LLAMA_API bool llama_get_embeddings_nextn_rows(struct llama_context * ctx, int64_t row0, int64_t n_rows, float * out);
+-@ctypes_function(
+-    "llama_get_embeddings_nextn_rows",
+-    [
+-        llama_context_p_ctypes,
+-        ctypes.c_int64,
+-        ctypes.c_int64,
+-        ctypes.POINTER(ctypes.c_float),
+-    ],
+-    ctypes.c_bool,
+-)
+-def llama_get_embeddings_nextn_rows(
+-    ctx: llama_context_p, row0: int, n_rows: int, out: CtypesPointer[ctypes.c_float], /
+-) -> bool: ...
+-
+-
+-# LLAMA_API bool llama_set_embeddings_nextn_rows(struct llama_context * ctx, int64_t row0, int64_t n_rows, const float * data);
+-@ctypes_function(
+-    "llama_set_embeddings_nextn_rows",
+-    [
+-        llama_context_p_ctypes,
+-        ctypes.c_int64,
+-        ctypes.c_int64,
+-        ctypes.POINTER(ctypes.c_float),
+-    ],
+-    ctypes.c_bool,
+-)
+-def llama_set_embeddings_nextn_rows(
+-    ctx: llama_context_p, row0: int, n_rows: int, data: CtypesPointer[ctypes.c_float], /
+-) -> bool: ...
+-
+-
+-# // Read the state rows of batches (see llama_batch_ext_set_embd_state_row()) from the h_nextn device buffer of ctx_src.
+-# // Returns whether decode accepts batches with state rows.
+-# LLAMA_API bool llama_set_ctx_state_src(struct llama_context * ctx, struct llama_context * ctx_src);
+-@ctypes_function(
+-    "llama_set_ctx_state_src",
+-    [llama_context_p_ctypes, llama_context_p_ctypes],
+-    ctypes.c_bool,
+-)
+-def llama_set_ctx_state_src(
+-    ctx: llama_context_p, ctx_src: llama_context_p, /
+-) -> bool: ...
+-
+-
+-# // The paired context (llama_context_params::ctx_other), e.g. the target context of a draft context; may be None
+-# LLAMA_API struct llama_context * llama_get_ctx_other(struct llama_context * ctx);
+-@ctypes_function(
+-    "llama_get_ctx_other", [llama_context_p_ctypes], llama_context_p_ctypes
+-)
+-def llama_get_ctx_other(ctx: llama_context_p, /) -> Optional[llama_context_p]: ...
+-
+-
+ # // Get the backend sampled token for the ith token.
+ # // With multiple outputs, sampler state advances when the token is accepted,
+ # // not when it is read through this function.
+@@ -5216,6 +5024,7 @@ class llama_opt_params(ctypes.Structure):
+             ctypes.c_void_p,
+         ),  # ggml_opt_get_optimizer_params - not implemented here
+         ("get_opt_pars_ud", ctypes.c_void_p),
++        ("optimizer_type", ctypes.c_int),  # enum ggml_opt_optimizer_type
+     ]
+ 
+ 

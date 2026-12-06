@@ -7,12 +7,16 @@ from a pinned, unmodified copy of each project's source code.
 
 The binaries are not tied to Remi AI. Every service is the upstream program as
 its authors wrote it, so you can download a release and run it on its own.
+One exception: the Python binding of **llamacpp** carries one documented patch
+([`llamacpp/bindung.patch`](llamacpp/bindung.patch)) so that it fits PrismML's
+`llama.h`; the C++ source stays unmodified.
 
 ## Services
 
 | Service | What it is | Upstream | Source here | Releases |
 |---|---|---|---|---|
 | [qwentts](qwentts/README.md) | `tts-server` and `qwen-tts`: local Qwen3-TTS text-to-speech with an OpenAI-compatible HTTP API, voice cloning and voice design | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
+| [llamacpp](llamacpp/README.md) | llama-cpp-python wheel with PrismML's llama.cpp (Bonsai types PQ2_0 and others); `llama-server` from the same build follows | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | none yet (step 1: measurement wheels) |
 
 ### What the binaries can do
 
@@ -70,6 +74,8 @@ trees keep their own licenses:
 - **qwentts.cpp**: ServeurpersoCom and the omnivoice.cpp authors, MIT
 - **ggml** (fork [ServeurpersoCom/ggml](https://github.com/ServeurpersoCom/ggml)): the ggml authors, MIT
 - **cpp-httplib**: yhirose, MIT · **yyjson**: YaoYuan, MIT
+- **llama.cpp** (fork [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp)): the ggml authors, MIT
+- **llama-cpp-python**: Andrei Betlen and contributors, MIT
 - **Qwen3-TTS** models and the 12 Hz tokenizer: Alibaba Qwen team, Apache 2.0.
   GGUF conversions: [Serveurperso/Qwen3-TTS-GGUF](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF).
   The models are **not** part of the packages.

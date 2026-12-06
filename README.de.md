@@ -9,12 +9,16 @@ Quellcodes.
 Die Programme sind nicht an Remi AI gebunden. Jeder Dienst ist das
 Upstream-Programm, so wie seine Urheber es geschrieben haben. Man kann ein
 Release also herunterladen und für sich allein betreiben.
+Eine Ausnahme: die Python-Bindung von **llamacpp** trägt einen dokumentierten
+Patch ([`llamacpp/bindung.patch`](llamacpp/bindung.patch)), damit sie zu
+PrismMLs `llama.h` passt; der C++-Quellcode bleibt unverändert.
 
 ## Dienste
 
 | Dienst | Was er ist | Upstream | Quelle hier | Releases |
 |---|---|---|---|---|
 | [qwentts](qwentts/README.de.md) | `tts-server` und `qwen-tts`: Qwen3-TTS lokal, mit OpenAI-kompatibler HTTP-Schnittstelle, Stimmklon und Stimmentwurf | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
+| [llamacpp](llamacpp/README.de.md) | llama-cpp-python-Rad mit PrismMLs llama.cpp (Bonsai-Typen PQ2_0 u. a.); `llama-server` aus demselben Bau folgt | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | noch keine (Schritt 1: Messräder) |
 
 ### Was die Programme können
 
@@ -74,6 +78,8 @@ behalten ihre eigenen Lizenzen:
 - **qwentts.cpp**: ServeurpersoCom und die Autoren von omnivoice.cpp, MIT
 - **ggml** (Fork [ServeurpersoCom/ggml](https://github.com/ServeurpersoCom/ggml)): die ggml-Autoren, MIT
 - **cpp-httplib**: yhirose, MIT · **yyjson**: YaoYuan, MIT
+- **llama.cpp** (Fork [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp)): die ggml-Autoren, MIT
+- **llama-cpp-python**: Andrei Betlen und Mitwirkende, MIT
 - **Qwen3-TTS**-Modelle und der 12-Hz-Tokenizer: Alibaba Qwen-Team, Apache 2.0.
   GGUF-Umwandlungen: [Serveurperso/Qwen3-TTS-GGUF](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF).
   Die Modelle sind **nicht** in den Paketen enthalten.
