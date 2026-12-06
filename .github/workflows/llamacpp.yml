@@ -15,6 +15,10 @@
 #          gebaute System sein Release llamacpp-<commit7>-b<bau>-<system> --
 #          als Vorabversion, nie "latest".
 #
+# "variante" baut nur eine Variante (einen roten Job wiederholen -- "Re-run"
+# nimmt den alten Commit). Veroeffentlicht wird nur die volle Auswahl: das
+# Skript weist eine einzelne Variante dann ab.
+#
 # Linux baut im eigenen Bau im Container manylinux_2_28 (glibc 2.28): Paket
 # und Rad laufen ab Debian 11 / RHEL 8. Die Matrix traegt den Container; fuer
 # Windows, Mac und Schritt 1 ist er leer, der Job laeuft dann direkt auf dem
@@ -59,6 +63,11 @@ on:
         description: Je System ein Release llamacpp-<commit7>-b<bau>-<system> anlegen (nur eigen)
         type: boolean
         default: false
+      variante:
+        description: Nur diese Variante bauen (roten Job wiederholen; nie mit veroeffentlichen)
+        type: choice
+        options: [alle, win-cuda, win-cpu, linux-cuda, linux-cpu, macos-arm64, win-vulkan, linux-vulkan]
+        default: alle
 
 permissions: {}
 
@@ -85,8 +94,11 @@ jobs:
         env:
           SYSTEM: ${{ inputs.system }}
           HERKUNFT: ${{ inputs.herkunft }}
+          VARIANTE: ${{ inputs.variante }}
+          VEROEFFENTLICHEN: ${{ inputs.veroeffentlichen }}
         run: |
-          echo "varianten=$(python3 llamacpp/bau.py --matrix "$SYSTEM" --herkunft "$HERKUNFT")" >> "$GITHUB_OUTPUT"
+          varianten=$(python3 llamacpp/bau.py --matrix "$SYSTEM" --herkunft "$HERKUNFT" --variante "$VARIANTE" --veroeffentlichen "$VEROEFFENTLICHEN")
+          echo "varianten=$varianten" >> "$GITHUB_OUTPUT"
 
   bauen:
     needs: auswahl
@@ -113,8 +125,9 @@ jobs:
       VULKAN_VERSION: "1.4.313.2"
       # LunarG veroeffentlicht keine Summen: der erste Lauf schreibt sie ins
       # Log ("SHA256 vulkansdk-..."), sie gehoert dann HIER hinein. Ohne sie
-      # baut der Lauf, veroeffentlicht aber nicht.
-      VULKAN_SHA256: ""
+      # baut der Lauf, veroeffentlicht aber nicht. Festgehalten aus dem
+      # ersten eigenen Lauf (06.12., win-cpu).
+      VULKAN_SHA256: "34a921d951858274ca8e470e9d0a3b7624db41216b3908ccea9f73c8a1b7500e"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -263,7 +276,11 @@ jobs:
       # SPIRV-Headers = Tag vulkan-sdk-1.4.313.0), dazu die Vulkan-Header aus
       # SDK 1.4.313 wie unter Windows: die aus EL8 sind zu alt fuer das, was
       # ein neues glslc in ggml-vulkan freischaltet. Aus dnf nur der Loader.
-      # Ohne -Werror: GCC 14 warnt mehr, als diese Staende kennen.
+      # Ohne -Werror: GCC 14 warnt mehr, als diese Staende kennen. KEIN
+      # SHADERC_SKIP_INSTALL: shaderc reicht es als "$<NOT:ON>" an glslang
+      # weiter, das if() dort haelt den Text fuer wahr -- glslang exportiert
+      # dann gegen ein nicht exportiertes SPIRV-Tools-opt. Installiert wird
+      # ohnehin nichts, gebaut nur glslc_exe.
       - name: Vulkan (Linux)
         if: matrix.vulkan && runner.os == 'Linux'
         timeout-minutes: 45
@@ -294,7 +311,7 @@ jobs:
           cmake --install "$q/b-spirv"
           cmake -S "$q/shaderc" -B "$q/b" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DSHADERC_SKIP_TESTS=ON -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
-            -DSHADERC_SKIP_INSTALL=ON -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
+            -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
             -DSPIRV_WERROR=OFF -DSPIRV_SKIP_EXECUTABLES=ON -DENABLE_GLSLANG_BINARIES=OFF
           cmake --build "$q/b" --target glslc_exe
           install -m 0755 "$q/b/glslc/glslc" /usr/local/bin/glslc

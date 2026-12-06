@@ -66,8 +66,17 @@ class TestLlamacppWorkflow(unittest.TestCase):
         self.assertEqual(sorted(eingaben["system"]["options"]), sorted(bau.SYSTEME + ("alle",)))
 
     def test_matrix_kommt_aus_dem_skript(self):
-        lauf = self.wf["jobs"]["auswahl"]["steps"][-1]["run"]
+        schritt = self.wf["jobs"]["auswahl"]["steps"][-1]
+        lauf = schritt["run"]
         self.assertIn('llamacpp/bau.py --matrix "$SYSTEM" --herkunft "$HERKUNFT"', lauf)
+        # Eine Variante allein (roten Job wiederholen); das Skript weist sie
+        # beim Veroeffentlichen ab.
+        self.assertIn('--variante "$VARIANTE" --veroeffentlichen "$VEROEFFENTLICHEN"', lauf)
+        self.assertEqual(schritt["env"]["VARIANTE"], "${{ inputs.variante }}")
+        self.assertEqual(schritt["env"]["VEROEFFENTLICHEN"], "${{ inputs.veroeffentlichen }}")
+        eingabe = _ausloeser(self.wf)["workflow_dispatch"]["inputs"]["variante"]
+        self.assertEqual(eingabe["default"], "alle")
+        self.assertEqual(eingabe["options"], ["alle"] + list(bau.PRISM_VARIANTEN))
         matrix = self.wf["jobs"]["bauen"]["strategy"]["matrix"]
         self.assertEqual(matrix, "${{ fromJSON(needs.auswahl.outputs.varianten) }}")
         for variante in bau.PRISM_VARIANTEN:
@@ -246,6 +255,10 @@ class TestEigenerBau(unittest.TestCase):
             self.assertIn(aus, lin["run"])
         for paket in ("epel-release", "powertools", "spirv-headers-devel", "vulkan-headers "):
             self.assertNotIn(paket, lin["run"])
+        # shaderc reicht SKIP_INSTALL als "$<NOT:ON>" an glslang weiter -- im
+        # if() ist das wahr, glslang exportiert dann gegen ein nicht
+        # exportiertes SPIRV-Tools-opt und das Konfigurieren bricht ab.
+        self.assertNotIn("SHADERC_SKIP_INSTALL", lin["run"])
 
     def test_ohne_vulkan_summe_kein_release(self):
         # Die Summe des Installers traegt der erste Lauf ins Log; ohne sie
@@ -253,6 +266,12 @@ class TestEigenerBau(unittest.TestCase):
         win = _schritt(self.wf, "bauen", "Vulkan-SDK (Windows)")
         self.assertEqual(win["env"]["VEROEFFENTLICHEN"], "${{ inputs.veroeffentlichen }}")
         self.assertIn("$env:VEROEFFENTLICHEN -eq 'true'", win["run"])
+
+    def test_vulkan_summe_aus_dem_ersten_lauf(self):
+        # LunarG veroeffentlicht keine Summe: festgehalten aus dem Log des
+        # ersten eigenen Laufs (06.12., Lauf 47670738394, win-cpu).
+        self.assertEqual(self.job["env"]["VULKAN_SHA256"],
+                         "34a921d951858274ca8e470e9d0a3b7624db41216b3908ccea9f73c8a1b7500e")
 
     def test_vulkan_vor_dem_bau(self):
         namen = _namen(self.wf, "bauen")

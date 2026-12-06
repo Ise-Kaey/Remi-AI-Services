@@ -6,7 +6,9 @@ Gebaut wird hier NICHTS. Geprueft werden die Namen -- der Vertrag mit Remi AI
 (install/modelle.py und shared/llama_rad.py dort) -- und die Matrix fuer die
 CI. Wer hier einen Namen aendert, bricht jede Installation.
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -103,6 +105,41 @@ class TestMatrix(_Stand):
     def test_unbekanntes_system_wirft(self):
         with self.assertRaises(ValueError):
             bau.matrix("freebsd", "eigen")
+
+    def test_matrix_eine_variante(self):
+        # Nach einem roten Job nur diesen wiederholen -- Container und Vulkan
+        # wie in der vollen Matrix.
+        voll = {e["variante"]: e for e in bau.matrix("alle", "eigen")["include"]}
+        for welches in ("alle", "linux"):
+            nur = bau.matrix(welches, "eigen", variante="linux-cpu")["include"]
+            self.assertEqual(nur, [voll["linux-cpu"]])
+        self.assertEqual(bau.matrix("alle", "eigen", variante="alle"), bau.matrix("alle", "eigen"))
+
+    def test_variante_ausserhalb_der_auswahl_wirft(self):
+        # Eine leere Matrix liesse den Lauf ohne Bau gruen enden.
+        with self.assertRaises(ValueError):
+            bau.matrix("windows", "eigen", variante="linux-cpu")
+        with self.assertRaises(ValueError):
+            bau.matrix("alle", "eigen", variante="win-vulkan")
+
+    def test_einzelne_variante_wird_nie_veroeffentlicht(self):
+        # Ein Release je System, nie ueberschrieben: mit nur einer Variante
+        # fehlte die andere fuer immer unter diesem Tag.
+        with self.assertRaises(ValueError):
+            bau.matrix("alle", "eigen", variante="linux-cpu", veroeffentlichen=True)
+        self.assertTrue(bau.matrix("alle", "eigen", veroeffentlichen=True)["include"])
+
+    def test_matrix_cli_mit_variante(self):
+        aus = io.StringIO()
+        with contextlib.redirect_stdout(aus):
+            rc = bau.main(["--matrix", "alle", "--herkunft", "eigen", "--variante", "linux-cpu"])
+        self.assertEqual(rc, 0)
+        self.assertEqual([e["variante"] for e in json.loads(aus.getvalue())["include"]],
+                         ["linux-cpu"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(ValueError):
+                bau.main(["--matrix", "alle", "--herkunft", "eigen", "--variante", "linux-cpu",
+                          "--veroeffentlichen", "true"])
 
 
 def _schreiben(pfad: str, inhalt: bytes = b"x") -> None:

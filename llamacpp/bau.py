@@ -341,18 +341,28 @@ def vulkan_gewollt(variante: str, herkunft: str = "eigen") -> bool:
             and variante.endswith("-cpu") and system(variante) != "macos")
 
 
-def matrix(welches: str, herkunft: str) -> dict:
+def matrix(welches: str, herkunft: str, variante: str = "alle",
+           veroeffentlichen: bool = False) -> dict:
     """Die Varianten eines Systems (oder ``alle``) fuer strategy.matrix --
     mit dem Container (leer: direkt auf dem Runner) und ob der Bau das
-    Vulkan-SDK braucht."""
+    Vulkan-SDK braucht. ``variante`` schraenkt auf eine ein (einen roten Job
+    wiederholen); veroeffentlicht wird nur die volle Auswahl -- ein Release
+    je System wird nie ueberschrieben, eine fehlende Variante fehlte darin
+    fuer immer."""
     if welches != "alle" and welches not in SYSTEME:
         raise ValueError("unbekanntes System: %s" % welches)
     eigen = _herkunft(herkunft) == "eigen"
-    return {"include": [{"variante": v, "system": s,
-                         "container": CONTAINER_LINUX if (eigen and s == "linux") else "",
-                         "vulkan": vulkan_gewollt(v, herkunft)}
-                        for v, s in _varianten(herkunft).items()
-                        if welches in ("alle", s)]}
+    include = [{"variante": v, "system": s,
+                "container": CONTAINER_LINUX if (eigen and s == "linux") else "",
+                "vulkan": vulkan_gewollt(v, herkunft)}
+               for v, s in _varianten(herkunft).items()
+               if welches in ("alle", s) and variante in ("alle", v)]
+    if variante != "alle":
+        if not include:
+            raise ValueError("Variante %s gehoert nicht zu %s (%s)" % (variante, welches, herkunft))
+        if veroeffentlichen:
+            raise ValueError("veroeffentlicht wird nur die volle Auswahl, nicht %s" % variante)
+    return {"include": include}
 
 
 def _lauf(befehl: list, cwd=None, stdout=None, env=None) -> None:
@@ -1227,6 +1237,8 @@ def main(argv=None) -> int:
     p.add_argument("--rad", action="store_true",
                    help="das Rad einer Variante packen (mit --variante, --aus)")
     p.add_argument("--variante")
+    p.add_argument("--veroeffentlichen", choices=("true", "false"), default="false",
+                   help="mit --matrix: der Lauf legt Releases an (nur volle Auswahl)")
     p.add_argument("--lib", help="Ordner mit den Bibliotheken; ohne Angabe bei "
                                  "--herkunft prism: PrismMLs Paket laden (nur CI)")
     p.add_argument("--aus", help="Zielordner fuer Rad, .sha256 und .json")
@@ -1246,7 +1258,8 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
 
     if a.matrix:
-        print(json.dumps(matrix(a.matrix, a.herkunft), separators=(",", ":")))
+        print(json.dumps(matrix(a.matrix, a.herkunft, a.variante or "alle",
+                                a.veroeffentlichen == "true"), separators=(",", ":")))
         return 0
     if a.tag:
         print(tag(a.tag))
