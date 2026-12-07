@@ -16,7 +16,7 @@ One exception: the Python binding of **llamacpp** carries one documented patch
 | Service | What it is | Upstream | Source here | Releases |
 |---|---|---|---|---|
 | [qwentts](qwentts/README.md) | `tts-server` and `qwen-tts`: local Qwen3-TTS text-to-speech with an OpenAI-compatible HTTP API, voice cloning and voice design | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
-| [llamacpp](llamacpp/README.md) | llama-cpp-python wheel with PrismML's llama.cpp (Bonsai types PQ2_0 and others) and `llama-server` from the same build | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | none yet (step 1: measurement wheels) |
+| [llamacpp](llamacpp/README.md) | llama-cpp-python wheel with PrismML's llama.cpp (Bonsai types PQ2_0 and others) and `llama-server` from the same build | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-ba8becb-b1-windows`, `-linux`, `-macos` |
 
 ### What the binaries can do
 
@@ -38,16 +38,39 @@ One exception: the Python binding of **llamacpp** carries one documented patch
 
 Details, measurements and known limits are in [qwentts/README.md](qwentts/README.md).
 
+**llamacpp** (PrismML's llama.cpp `ba8becb`, build 12303; llama-cpp-python 0.3.38):
+
+- Computes the quantisation types of the Bonsai models (PQ2_0, PTQ1_0, PQ1_0)
+  correctly, as well as the usual GGUF types. Upstream llama.cpp either does
+  not know them or produces word salad without a warning.
+- `llama-server`: OpenAI-style HTTP API (`/v1/chat/completions`, `/health`),
+  speculative decoding with an MTP head, DFlash or DSpark.
+- The wheel: llama-cpp-python with one documented patch for PrismML's
+  `llama.h`. Server and wheel come from ONE CMake run and carry the same
+  libraries; in the release they are separate assets.
+- Packages: Windows x64 with CUDA 12.8 or CPU plus Vulkan, Linux x64 (glibc
+  2.28) with CUDA 12.8 or CPU plus Vulkan, macOS Apple Silicon with Metal. The
+  CUDA builds cover Pascal (GTX 10xx) through Blackwell (RTX 50xx); on x86 all
+  CPU variants of ggml are included.
+- Measured on real hardware before publishing (RTX 5070 Ti on Windows and
+  WSL2, Mac mini M4 Pro, a Linux VM): every variant computes correctly, wheel
+  and server alike.
+
+Details, measurements and known limits are in [llamacpp/README.md](llamacpp/README.md).
+
 ## How releases work
 
 - **One tag per service, source version and operating system**:
   `<service>-<commit7>-b<build>-<windows|linux|macos>`. Each tag holds all variants for
   that system as assets, a `<tag>.sha256` file (an overall checksum on the first
-  line, then one line per archive), and a `.json` description next to each archive.
+  line, then one line per archive and wheel), and a `.json` description next to
+  each file. Wheels sit next to the archives, not inside them. llamacpp also
+  puts a separate `.sha256` next to every archive and wheel.
 - **A published tag is never replaced.** The builds are not bit-identical, and
   anyone who pins a checksum would break. A new source version gets a new tag,
   and old tags stay. A better build of the same source version gets the next
-  build number (`-b2`, `-b3`); the first builds carry none.
+  build number (`-b2`, `-b3`); the first qwentts builds carry none, llamacpp
+  starts at `-b1`.
 - Every archive is flat and contains the programs, their libraries, the
   upstream licenses (`LICENSE-*`), a `HINWEIS.txt` naming source and commit,
   and `.manifest.json` (size and SHA-256 of every file).
@@ -63,7 +86,7 @@ python qwentts/bau.py --variante linux-cpu-x64 --bau build --packen
 
 The workflows under [.github/workflows](.github/workflows) only run these
 scripts. `python -m unittest discover -s tests -t .` runs the test suite without
-a compiler or network access (requires PyYAML).
+a compiler or network access (requires PyYAML and typing-extensions).
 
 ## Credits and licenses
 

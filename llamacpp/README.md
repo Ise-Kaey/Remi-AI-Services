@@ -17,22 +17,25 @@ from ONE CMake run: both carry byte-identical libraries.
 | Step | What | Releases |
 |---|---|---|
 | 1 | Wheels from PrismML's finished release packages plus the patched binding: measurement wheels (build 0) | none, only artifacts of the workflow run |
-| 2 | Own CMake build from [`quelle/`](quelle), server archive and wheel from one build | `llamacpp-<commit7>-b<build>-<windows\|linux\|macos>` |
+| 2 | Own CMake build from [`quelle/`](quelle), server archive and wheel from one build | `llamacpp-ba8becb-b1-windows`, `-linux`, `-macos` |
 
 ## Variants
 
 | Variant | Computes on | Wheel platform |
 |---|---|---|
-| `win-cuda` | NVIDIA (CUDA 12.x), CPU | `win_amd64` |
+| `win-cuda` | NVIDIA (CUDA 12.8; step 1: 12.4), CPU | `win_amd64` |
 | `win-cpu` | CPU (all x86 variants, the matching one is picked at start), Vulkan | `win_amd64` |
 | `linux-cuda` | NVIDIA (CUDA 12.8), CPU | `manylinux_2_28_x86_64` (step 1: `manylinux_2_34`) |
 | `linux-cpu` | CPU, Vulkan | `manylinux_2_28_x86_64` (step 1: `manylinux_2_34`) |
 | `macos-arm64` | Metal, CPU | `macosx_14_0_arm64` |
 | `win-vulkan`, `linux-vulkan` | Vulkan, step 1 only: measurement wheels that put Vulkan into the CPU variants | as above |
 
+The CUDA variants are compiled for Pascal (GTX 10xx) through Blackwell (RTX
+50xx): native code for `sm_61`, `sm_75`, `sm_86`, `sm_89` and `sm_120a`, plus
+PTX for `compute_75` and `compute_80`.
+
 Vulkan in the CPU variants: ggml loads the backend only when a Vulkan driver
-is present; otherwise the CPU computes. Measured on an NVIDIA card
-(win-vulkan, 20 of 20 correct).
+is present; otherwise the CPU computes. Measurements below.
 
 Server archive: `llamacpp-<commit7>-b<bau>-<variant>.zip` (Windows) or
 `.tar.gz`, flat: `llama-server`, the libraries (the same as in the wheel, plus
@@ -41,7 +44,7 @@ Server archive: `llamacpp-<commit7>-b<bau>-<variant>.zip` (Windows) or
 checksum of every file. No symbolic links.
 
 Wheel name: `llama_cpp_python-0.3.38+prism.b12303.ba8becb.<kind>.b<build>-py3-none-<platform>.whl`,
-`<kind>` is `cu124`/`cu128`, `cpu`, `vulkan` or `metal`. The Python tag is
+`<kind>` is `cu128` (step 1 on Windows: `cu124`), `cpu`, `vulkan` or `metal`. The Python tag is
 `py3-none` because the binding loads the libraries via ctypes.
 
 ## Installing the wheel on its own
@@ -98,6 +101,45 @@ No wheel leaves the build unchecked:
    than glibc 2.28 or take anything from the system except glibc, the C++
    runtime, CUDA (cuda) and libvulkan (cpu).
 
+## Measured
+
+Before publishing `b1`, on real hardware, for each variant the wheel
+([`pruefen/messung.py`](pruefen/messung.py): four fixed questions, five times
+each) and the `llama-server` from the archive (one fixed question and a
+counting prompt over 111 tokens, after a warm-up request). Models:
+Ternary-Bonsai-8B (Bonsai 1), Ternary-Bonsai-2-4B, Ternary-Bonsai-2.5-27B (all
+PQ2_0) and Qwen2.5-7B-Instruct Q3_K_M.
+
+| Variant | Machine | Devices | Wheel | Server | Server speed in t/s (8B / 2-4B / 27B / Qwen2.5) |
+|---|---|---|---|---|---|
+| `win-cuda` | RTX 5070 Ti | CUDA0, all layers | 4 × 20/20 | 4/4 | 202 / 283 / 73 / 150 |
+| `win-cpu` | RTX 5070 Ti | Vulkan0, all layers | 4 × 20/20 | 4/4 | 175 / 202 / –¹ / 128 |
+| `linux-cuda` | RTX 5070 Ti, WSL2 | CUDA0, all layers | 4 × 20/20 | 4/4 | 223 / 238 / –¹ / 152 |
+| `macos-arm64` | Mac mini M4 Pro | MTL0, all layers | 4 × 20/20 | 4/4 | 66 / 86 / 20 / 32 |
+| `linux-cpu` | VirtualBox VM | CPU | correct | correct (2-4B) | not rated in the VM |
+
+¹ Measured with the full training context close to the VRAM limit, not
+meaningful (see Known limits); `win-cuda` with `-c 8192`: 73 t/s.
+
+**Against PrismML's own server** (the same `ba8becb`, PrismML's win-cuda
+package with CUDA 12.4), same card, 15 fixed extraction tasks from Remi AI:
+identical results for all six candidates (one of 90 raw answers differs in
+wording, not in its rating). Speed equal or 2–5 % faster, with one exception
+(below).
+
+## Known limits
+
+- **Qwen3.5-9B (Q3_K_M) with an MTP draft and 4 slots** is about 11 % slower
+  on an RTX 5070 Ti than PrismML's CUDA 12.4 package (136 vs. 153 t/s, the
+  same in two series); without a draft it is just as fast. The cause is open,
+  for example a different kernel path with native `sm_120a` compared with
+  PrismML's PTX for `compute_90`.
+- **`llama-server` without `-c`** allocates the full training context (Bonsai
+  2: 262144 tokens) and shrinks it only to fit into VRAM. Without a GPU it all
+  ends up in RAM. Set `-c` for real use.
+- `llama-server` prints the line `offloaded N/N layers to GPU` only from `-lv 4`
+  on; `--list-devices` lists the devices.
+
 ## Changes to the binding
 
 The Python part of llama-cpp-python 0.3.38 (commit `12b4de4`) is copied
@@ -135,6 +177,12 @@ for `cuda`, and `glslc` plus the SPIRV headers (Vulkan SDK) for Vulkan in
 `win-cpu`/`linux-cpu`. The `manylinux_2_28` container has no `glslc`
 package; the workflow builds it there from shaderc, pinned by commit, together
 with the Vulkan and SPIRV headers of SDK 1.4.313.
+
+The `llamacpp` workflow takes `system`, `herkunft` (`prism` for the step-1
+measurement wheels, `eigen` for the own build), `veroeffentlichen` and
+`variante`. With `variante` it builds a single variant, for example to repeat a
+red job on a new commit; only the full selection is published, because a
+release per system is never replaced.
 
 The structure check needs a C++ compiler (on Windows inside `vcvars64`).
 `--erneuern` fetches the source copies again (needs git).

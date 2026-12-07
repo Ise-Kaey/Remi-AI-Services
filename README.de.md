@@ -18,7 +18,7 @@ PrismMLs `llama.h` passt; der C++-Quellcode bleibt unverändert.
 | Dienst | Was er ist | Upstream | Quelle hier | Releases |
 |---|---|---|---|---|
 | [qwentts](qwentts/README.de.md) | `tts-server` und `qwen-tts`: Qwen3-TTS lokal, mit OpenAI-kompatibler HTTP-Schnittstelle, Stimmklon und Stimmentwurf | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
-| [llamacpp](llamacpp/README.de.md) | llama-cpp-python-Rad mit PrismMLs llama.cpp (Bonsai-Typen PQ2_0 u. a.) und `llama-server` aus demselben Bau | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | noch keine (Schritt 1: Messräder) |
+| [llamacpp](llamacpp/README.de.md) | llama-cpp-python-Rad mit PrismMLs llama.cpp (Bonsai-Typen PQ2_0 u. a.) und `llama-server` aus demselben Bau | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-ba8becb-b1-windows`, `-linux`, `-macos` |
 
 ### Was die Programme können
 
@@ -40,18 +40,40 @@ PrismMLs `llama.h` passt; der C++-Quellcode bleibt unverändert.
 
 Einzelheiten, Messwerte und bekannte Grenzen stehen in [qwentts/README.de.md](qwentts/README.de.md).
 
+**llamacpp** (PrismMLs llama.cpp `ba8becb`, Build 12303; llama-cpp-python 0.3.38):
+
+- Rechnet die Quantisierungstypen der Bonsai-Modelle (PQ2_0, PTQ1_0, PQ1_0)
+  richtig, dazu die gewöhnlichen GGUF-Typen. Upstream-llama.cpp kennt sie
+  nicht oder liefert ohne Warnung Wortsalat.
+- `llama-server`: HTTP-Schnittstelle nach OpenAI-Art (`/v1/chat/completions`,
+  `/health`), spekulatives Dekodieren mit MTP-Kopf, DFlash oder DSpark.
+- Das Rad: llama-cpp-python mit einem dokumentierten Patch für PrismMLs
+  `llama.h`. Server und Rad stammen aus EINEM CMake-Lauf und tragen dieselben
+  Bibliotheken; im Release liegen sie als getrennte Anhänge.
+- Pakete: Windows x64 mit CUDA 12.8 oder CPU und Vulkan, Linux x64 (glibc 2.28)
+  mit CUDA 12.8 oder CPU und Vulkan, macOS Apple Silicon mit Metal. Die
+  CUDA-Builds reichen von Pascal (GTX 10xx) bis Blackwell (RTX 50xx), unter x86
+  liegen alle CPU-Varianten von ggml bei.
+- Vor dem Veröffentlichen auf echter Hardware gemessen (RTX 5070 Ti unter
+  Windows und WSL2, Mac mini M4 Pro, Linux-VM): jede Variante rechnet richtig,
+  Rad wie Server.
+
+Einzelheiten, Messwerte und bekannte Grenzen stehen in [llamacpp/README.de.md](llamacpp/README.de.md).
+
 ## Wie die Releases aufgebaut sind
 
 - **Ein Tag je Dienst, Quellstand und Betriebssystem**:
   `<dienst>-<commit7>-b<bau>-<windows|linux|macos>`. Jeder Tag enthält alle Varianten
   seines Systems als Anhänge. Dazu kommen eine Datei `<tag>.sha256` (in der
-  ersten Zeile die Gesamtsumme, darunter eine Zeile je Archiv) und neben jedem
-  Archiv eine `.json`-Beschreibung.
+  ersten Zeile die Gesamtsumme, darunter eine Zeile je Archiv und Rad) und neben
+  jeder Datei eine `.json`-Beschreibung. Räder liegen neben den Archiven, nicht
+  darin. llamacpp legt zusätzlich neben jedes Archiv und jedes Rad eine eigene
+  `.sha256`.
 - **Ein veröffentlichter Tag wird nie ersetzt.** Die Builds sind nicht
   bitgleich, und wer eine Prüfsumme festhält, käme sonst nicht mehr durch. Ein
   neuer Quellstand bekommt einen neuen Tag, die alten Tags bleiben. Ein
   besserer Bau desselben Quellstands bekommt die nächste Baunummer (`-b2`,
-  `-b3`); die ersten Builds tragen keine.
+  `-b3`); die ersten Builds von qwentts tragen keine, llamacpp beginnt bei `-b1`.
 - Jedes Archiv ist flach. Es enthält die Programme, ihre Bibliotheken, die
   Upstream-Lizenzen (`LICENSE-*`), eine `HINWEIS.txt` mit Quelle und Commit und
   `.manifest.json` (Größe und SHA-256 jeder Datei).
@@ -67,7 +89,7 @@ python qwentts/bau.py --variante linux-cpu-x64 --bau build --packen
 
 Die Workflows unter [.github/workflows](.github/workflows) rufen nur diese
 Skripte auf. `python -m unittest discover -s tests -t .` startet die Tests. Dafür
-braucht es weder Compiler noch Netz, nur PyYAML.
+braucht es weder Compiler noch Netz, nur PyYAML und typing-extensions.
 
 ## Urheber und Lizenzen
 
