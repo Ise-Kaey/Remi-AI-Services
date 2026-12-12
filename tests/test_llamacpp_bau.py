@@ -475,11 +475,13 @@ class TestQuellPatches(unittest.TestCase):
     def test_packen_baut_aus_der_gepatchten_kopie(self):
         with mock.patch.object(bau, "strukturen_pruefen", return_value=[]), \
                 mock.patch.object(bau, "quelle_vorbereiten", return_value="/k/quelle") as vor, \
+                mock.patch.object(bau, "bauordner_abgleichen") as abgleich, \
                 mock.patch.object(bau, "bauen") as bauen, \
                 mock.patch.object(bau, "packen", return_value=("a.zip", "r.whl")), \
                 contextlib.redirect_stdout(io.StringIO()):
             bau.main(["--packen", "--variante", "win-cpu", "--bau", "/b", "--aus", "/d"])
         vor.assert_called_once_with("/b-quelle")
+        abgleich.assert_called_once_with("/b")
         self.assertEqual(bauen.call_args[0][:2], ("/k/quelle", "/b"))
 
 

@@ -26,7 +26,9 @@ jobs:
           python-version: "3.12"
 
       - name: Pakete
-        run: python -m pip install pyyaml typing-extensions
+        # numpy, jinja2, diskcache: die Abhaengigkeiten des Rads -- die
+        # Tests laden die gepatchte Bindung ohne Bibliothek.
+        run: python -m pip install pyyaml typing-extensions numpy jinja2 diskcache
 
       - name: Suite
         run: python -m unittest discover -s tests -t . -v
