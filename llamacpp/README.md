@@ -18,6 +18,33 @@ from ONE CMake run: both carry byte-identical libraries.
 |---|---|---|
 | 1 | Wheels from PrismML's finished release packages plus the patched binding: measurement wheels (build 0) | none, only artifacts of the workflow run |
 | 2 | Own CMake build from [`quelle/`](quelle), server archive and wheel from one build | `llamacpp-ba8becb-b1-windows`, `-linux`, `-macos` |
+| 3 | Build 2: three patches from upstream llama.cpp on top of `quelle/`, more wheel parameters | `llamacpp-ba8becb-b2-windows`, `-linux`, `-macos` |
+
+## Build 2
+
+`quelle/` stays PrismML's `ba8becb`. Before the CMake run, `bau.py --packen`
+copies it and applies the patches in [`patches/`](patches) with `git apply`.
+Each patch names its upstream commit in its header, and what had to be adapted
+to PrismML's code.
+
+| Patch | Upstream llama.cpp | What |
+|---|---|---|
+| `01-qwen4-vokabel.patch` | `74e7f44` | knows the `qwen4` pre-tokenizer (`ignore_merges`): Qwen4 loads without `--override-kv tokenizer.ggml.pre=str:qwen35`; `reasoning_effort: "off"` turns thinking off like `"none"` |
+| `02-ple-shards.patch` | `5f490d7` | `--ple <file>` (alias `--shard`): further GGUF files from any place, loaded after the model, for example a per-layer embedding table instead of the numbered second split |
+| `03-mtp-hnorm.patch` | `0a06981` | normalises the hidden input of Qwen4's MTP head over the full `hc*n_embd` width (better acceptance from the second draft token on) |
+
+Example: DASLab's Qwen4 with the n-gram table as a file of its own. The
+numbered second split may be missing:
+
+```
+llama-server -m Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --ple ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf
+```
+
+The wheel gets the matching parameters (see Changes to the binding).
+[`pruefen/tokenizer.py`](pruefen/tokenizer.py) checks the tokenizer against
+the model's `tokenizer.json`: every vocabulary entry that is one
+pre-tokenizer piece on its own must become its own ID. Build 1 with the
+override differed for 201 entries.
 
 ## Variants
 
@@ -50,7 +77,7 @@ Wheel name: `llama_cpp_python-0.3.38+prism.b12303.ba8becb.<kind>.b<build>-py3-no
 ## Installing the wheel on its own
 
 ```
-pip install llama_cpp_python-0.3.38+prism.b12303.ba8becb.cpu.b1-py3-none-win_amd64.whl
+pip install llama_cpp_python-0.3.38+prism.b12303.ba8becb.cpu.b2-py3-none-win_amd64.whl
 ```
 
 pip installs the dependencies as usual: `typing-extensions`, `numpy`,
@@ -62,7 +89,7 @@ The `cuda` extra installs the runtime from pip
 (`nvidia-cuda-runtime-cu12`, `nvidia-cublas-cu12`):
 
 ```
-pip install "llama_cpp_python-0.3.38+prism.b12303.ba8becb.cu128.b1-py3-none-win_amd64.whl[cuda]"
+pip install "llama_cpp_python-0.3.38+prism.b12303.ba8becb.cu128.b2-py3-none-win_amd64.whl[cuda]"
 ```
 
 These packages put the libraries under `site-packages/nvidia/*/bin` (Windows)
@@ -94,7 +121,9 @@ No wheel leaves the build unchecked:
    a self-test that reads the library's default parameters back through the
    binding, and (where the runner can compute) a fixed question to
    Ternary-Bonsai-2-4B (PQ2_0) that must be answered correctly. "Loading is
-   not computing."
+   not computing." Since build 2 the model is loaded with `n_cpu_moe` and
+   `tensor_overrides`, and `special_ausgeben` must put the end token into the
+   text.
 4. **Start probe** (own build): the server archive is unpacked,
    `llama-server --version` must start and report PrismML's state
    (`build 12303, commit ba8becb`). On Linux no library may require more
@@ -139,6 +168,8 @@ wording, not in its rating). Speed equal or 2–5 % faster, with one exception
   ends up in RAM. Set `-c` for real use.
 - `llama-server` prints the line `offloaded N/N layers to GPU` only from `-lv 4`
   on; `--list-devices` lists the devices.
+- The wheel does not load an MTP head: speculative decoding with Qwen4's MTP
+  is `llama-server`'s job.
 
 ## Changes to the binding
 
@@ -160,6 +191,24 @@ it to PrismML's `llama.h`:
   with "no backends are loaded".
 - The multimodal binding (`mtmd_cpp.py`) is left out; PrismML's `mtmd.h` lacks
   20 of its functions. `libmtmd` itself is still in the wheel.
+- Since build 2, `Llama(...)` takes:
+  - `n_cpu_moe=N`: the MoE experts of the first N layers stay in host memory
+    (like `--n-cpu-moe`); below 0 is an error, as at the server;
+  - `tensor_overrides=[(regex, "CPU")]`: like `-ot regex=CPU`, host memory
+    is the only target;
+  - `lazy_mode` 0/1/2 (`llama_lazy_mode`), `None` keeps the library default;
+  - `moe_cache_mib`: device cache for the experts kept in host memory
+    (`--moe-cache-mib`), not below 0;
+  - `ple_path`: like `--ple`, loaded via `llama_model_load_from_splits`;
+  - `special_ausgeben=True`: completions detokenize special tokens. Qwen4's
+    `<think>` and `</think>` are control tokens; without this, `</think>`
+    silently disappears from the text and the reasoning can no longer be
+    told apart from the answer. An explicit `detokenize(..., special=...)`
+    still wins.
+- Pieces longer than 32 bytes: `llama_token_to_piece` reports the size it
+  needs; the binding now calls it again with a buffer that large. Before,
+  such a token (a long special token of some model) vanished from the text
+  without a word, and `token_to_piece` returned the whole 32-byte buffer.
 
 ## Building it yourself
 
@@ -171,7 +220,7 @@ python llamacpp/bau.py --packen --variante win-cpu --bau build/win-cpu --aus dis
 python llamacpp/bau.py --startprobe build/probe --variante win-cpu --aus dist
 ```
 
-`--packen` is the own build: structure check, CMake run with Ninja, server
+`--packen` is the own build: structure check, patched copy of `quelle/` (keeping the time stamps; if the patches differ from the last build in the same `--bau`, that folder is emptied first, so nothing stale survives), CMake run with Ninja, server
 archive and wheel. Needs CMake, Ninja and the compiler, the CUDA Toolkit 12.8
 for `cuda`, and `glslc` plus the SPIRV headers (Vulkan SDK) for Vulkan in
 `win-cpu`/`linux-cpu`. The `manylinux_2_28` container has no `glslc`

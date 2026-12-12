@@ -18,7 +18,7 @@ PrismMLs `llama.h` passt; der C++-Quellcode bleibt unverändert.
 | Dienst | Was er ist | Upstream | Quelle hier | Releases |
 |---|---|---|---|---|
 | [qwentts](qwentts/README.de.md) | `tts-server` und `qwen-tts`: Qwen3-TTS lokal, mit OpenAI-kompatibler HTTP-Schnittstelle, Stimmklon und Stimmentwurf | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
-| [llamacpp](llamacpp/README.de.md) | llama-cpp-python-Rad mit PrismMLs llama.cpp (Bonsai-Typen PQ2_0 u. a.) und `llama-server` aus demselben Bau | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-ba8becb-b1-windows`, `-linux`, `-macos` |
+| [llamacpp](llamacpp/README.de.md) | llama-cpp-python-Rad mit PrismMLs llama.cpp (Bonsai-Typen PQ2_0 u. a.) und `llama-server` aus demselben Bau | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-ba8becb-b2-windows`, `-linux`, `-macos` |
 
 ### Was die Programme können
 

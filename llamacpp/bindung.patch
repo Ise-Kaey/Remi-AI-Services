@@ -1,11 +1,15 @@
+Anpassung von llama-cpp-python 0.3.38 an PrismMLs llama.h (prism-b12303-ba8becb)
+und die Parameter des Baus 2 aus Remi-AI-Services: n_cpu_moe, tensor_overrides,
+lazy_mode, ple_path, moe_cache_mib, special_ausgeben. Nur Python, kein C.
+
 diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
-index 90c7a54..2191996 100644
 --- a/llama_cpp/llama_cpp.py
 +++ b/llama_cpp/llama_cpp.py
-@@ -43,6 +43,43 @@ _base_path = (
+@@ -42,6 +42,65 @@
+ )
  # Load the library
  _lib = load_shared_library(_lib_base_name, _base_path)
- 
++
 +
 +# PrismML (prism-b12303-ba8becb) und der Bau in Remi-AI-Services nutzen
 +# GGML_BACKEND_DL: CPU-Varianten, CUDA, Metal und Vulkan sind eigene
@@ -43,10 +47,31 @@ index 90c7a54..2191996 100644
 +
 +_ggml_backends_laden(_base_path)
 +
++
++# Remi-AI-Services: der Puffertyp des Hauptspeichers fuer
++# llama_model_tensor_buft_override (wie --n-cpu-moe und -ot ...=CPU am
++# llama-server). Er liegt in ggml-base, nicht in libllama.
++_GGML_BASE_NAMEN = {
++    "win32": ("ggml-base.dll",),
++    "darwin": ("libggml-base.0.dylib", "libggml-base.dylib"),
++}
++
++
++def ggml_backend_cpu_buffer_type() -> ctypes.c_void_p:
++    import sys
++
++    for name in _GGML_BASE_NAMEN.get(sys.platform, ("libggml-base.so.0", "libggml-base.so")):
++        pfad = _base_path / name
++        if pfad.exists():
++            basis = ctypes.CDLL(str(pfad))
++            basis.ggml_backend_cpu_buffer_type.argtypes = []
++            basis.ggml_backend_cpu_buffer_type.restype = ctypes.c_void_p
++            return ctypes.c_void_p(basis.ggml_backend_cpu_buffer_type())
++    raise RuntimeError("ggml-base not found in %s" % _base_path)
+ 
  ctypes_function = ctypes_function_for_shared_library(_lib)
  
- 
-@@ -91,7 +128,12 @@ def _warn_deprecated(symbol: str, hint: str) -> None:
+@@ -91,7 +150,12 @@
  #     GGML_TYPE_NVFP4   = 40,
  #     GGML_TYPE_Q1_0    = 41,
  #     GGML_TYPE_Q2_0    = 42,
@@ -60,7 +85,7 @@ index 90c7a54..2191996 100644
  # };
  GGML_TYPE_F32 = 0
  GGML_TYPE_F16 = 1
-@@ -125,7 +167,12 @@ GGML_TYPE_MXFP4 = 39
+@@ -125,7 +189,12 @@
  GGML_TYPE_NVFP4 = 40
  GGML_TYPE_Q1_0 = 41
  GGML_TYPE_Q2_0 = 42
@@ -74,7 +99,7 @@ index 90c7a54..2191996 100644
  
  # from ggml-backend.h
  # typedef bool (*ggml_backend_sched_eval_callback)(struct ggml_tensor * t, bool ask, void * user_data);
-@@ -163,13 +210,13 @@ LLAMA_FILE_MAGIC_GGSQ = 0x67677371
+@@ -163,13 +232,13 @@
  
  # define LLAMA_SESSION_MAGIC   LLAMA_FILE_MAGIC_GGSN
  LLAMA_SESSION_MAGIC = LLAMA_FILE_MAGIC_GGSN
@@ -92,7 +117,7 @@ index 90c7a54..2191996 100644
  
  # struct llama_vocab;
  llama_vocab_p = NewType("llama_vocab_p", int)
-@@ -460,6 +507,11 @@ LLAMA_FTYPE_MOSTLY_MXFP4_MOE = 38
+@@ -460,6 +529,11 @@
  LLAMA_FTYPE_MOSTLY_NVFP4 = 39
  LLAMA_FTYPE_MOSTLY_Q1_0 = 40
  LLAMA_FTYPE_MOSTLY_Q2_0 = 41
@@ -104,10 +129,12 @@ index 90c7a54..2191996 100644
  LLAMA_FTYPE_GUESSED = 1024
  
  # enum llama_rope_scaling_type {
-@@ -558,21 +610,6 @@ LLAMA_CONTEXT_TYPE_DEFAULT = 0
+@@ -556,21 +630,6 @@
+ # };
+ LLAMA_CONTEXT_TYPE_DEFAULT = 0
  LLAMA_CONTEXT_TYPE_MTP = 1
- 
- 
+-
+-
 -# // the head on the block of a DFlash draft model
 -# enum llama_dflash_variant {
 -#     LLAMA_DFLASH_VARIANT_NONE     = -1, // not a DFlash draft model
@@ -121,14 +148,31 @@ index 90c7a54..2191996 100644
 -LLAMA_DFLASH_VARIANT_DFLASH2 = 1
 -LLAMA_DFLASH_VARIANT_DSPARK = 2
 -LLAMA_DFLASH_VARIANT_LILICORR = 3
--
--
+ 
+ 
  # typedef struct llama_token_data {
- #     llama_token id; // token id
- #     float logit;    // log-odds of the token
-@@ -837,6 +874,9 @@ class llama_model_imatrix_data(ctypes.Structure):
+@@ -836,7 +895,28 @@
+ # };
  
  
++# struct llama_model_tensor_buft_override {
++#     const char * pattern;
++#     ggml_backend_buffer_type_t buft;
++# };
++class llama_model_tensor_buft_override(ctypes.Structure):
++    """Ein Muster und der Puffertyp fuer die passenden Tensoren; ein Feld
++    davon endet mit pattern == NULL."""
++
++    if TYPE_CHECKING:
++        pattern: Optional[bytes]
++        buft: ctypes.c_void_p
++
++    _fields_ = [
++        ("pattern", ctypes.c_char_p),
++        ("buft", ctypes.c_void_p),
++    ]
++
++
  # struct llama_model_params {
 +#     // Opt-in DSpark head borrowing (PrismML).
 +#     const struct llama_model * dspark_head_source;
@@ -136,7 +180,7 @@ index 90c7a54..2191996 100644
  #     // NULL-terminated list of devices to use for offloading (if NULL, all available devices are used)
  #     ggml_backend_dev_t * devices;
  
-@@ -879,6 +919,7 @@ class llama_model_params(ctypes.Structure):
+@@ -879,6 +959,7 @@
      """Parameters for llama_model
  
      Attributes:
@@ -144,7 +188,7 @@ index 90c7a54..2191996 100644
          devices (ctypes.Array[ggml_backend_dev_t]): NULL-terminated list of devices to use for offloading (if NULL, all available devices are used)
          tensor_buft_overrides (ctypes.Array[llama_model_tensor_buft_override]): NULL-terminated list of buffer types to use for tensors that match a pattern
          n_gpu_layers (int): number of layers to store in VRAM, a negative value means all layers
-@@ -898,6 +939,7 @@ class llama_model_params(ctypes.Structure):
+@@ -898,6 +979,7 @@
          load_mtp (bool): whether to load MTP layers"""
  
      if TYPE_CHECKING:
@@ -152,7 +196,7 @@ index 90c7a54..2191996 100644
          devices: CtypesArray[ctypes.c_void_p]  # NOTE: unused
          tensor_buft_overrides: CtypesArray[
              llama_model_tensor_buft_override
-@@ -919,6 +961,7 @@ class llama_model_params(ctypes.Structure):
+@@ -919,6 +1001,7 @@
          load_mtp: bool
  
      _fields_ = [
@@ -160,7 +204,7 @@ index 90c7a54..2191996 100644
          ("devices", ctypes.c_void_p),  # NOTE: unnused
          ("tensor_buft_overrides", ctypes.c_void_p),  # NOTE: unused
          ("n_gpu_layers", ctypes.c_int32),
-@@ -981,6 +1024,7 @@ class llama_sampler_seq_config(ctypes.Structure):
+@@ -981,6 +1064,7 @@
  #     float    yarn_beta_fast;   // YaRN low correction dim
  #     float    yarn_beta_slow;   // YaRN high correction dim
  #     uint32_t yarn_orig_ctx;    // YaRN original context size
@@ -168,7 +212,7 @@ index 90c7a54..2191996 100644
  
  #     ggml_backend_sched_eval_callback cb_eval;
  #     void * cb_eval_user_data;
-@@ -1038,12 +1082,13 @@ class llama_context_params(ctypes.Structure):
+@@ -1038,12 +1122,13 @@
          yarn_beta_fast (float): YaRN low correction dim
          yarn_beta_slow (float): YaRN high correction dim
          yarn_orig_ctx (int): YaRN original context size
@@ -183,7 +227,7 @@ index 90c7a54..2191996 100644
          abort_callback (ggml_abort_callback): abort callback if it returns true, execution of llama_decode() will be aborted
          abort_callback_data (ctypes.ctypes.c_void_p): data for abort_callback
          embeddings (bool): if true, extract embeddings (together with logits)
-@@ -1079,12 +1124,13 @@ class llama_context_params(ctypes.Structure):
+@@ -1079,12 +1164,13 @@
          yarn_beta_fast: float
          yarn_beta_slow: float
          yarn_orig_ctx: int
@@ -198,7 +242,7 @@ index 90c7a54..2191996 100644
          abort_callback: Callable[[ctypes.c_void_p], bool]
          abort_callback_data: ctypes.c_void_p
          embeddings: bool
-@@ -1119,12 +1165,13 @@ class llama_context_params(ctypes.Structure):
+@@ -1119,12 +1205,13 @@
          ("yarn_beta_fast", ctypes.c_float),
          ("yarn_beta_slow", ctypes.c_float),
          ("yarn_orig_ctx", ctypes.c_uint32),
@@ -213,7 +257,7 @@ index 90c7a54..2191996 100644
          ("abort_callback", ggml_abort_callback),
          ("abort_callback_data", ctypes.c_void_p),
          ("embeddings", ctypes.c_bool),
-@@ -1932,26 +1979,6 @@ def llama_model_meta_val_str_by_index(
+@@ -1932,26 +2019,6 @@
  # // - tokenizer.tts_dict.*
  
  
@@ -240,10 +284,12 @@ index 90c7a54..2191996 100644
  # // Get a string describing the model type
  # LLAMA_API int32_t llama_model_desc(const struct llama_model * model, char * buf, size_t buf_size);
  @ctypes_function(
-@@ -2091,41 +2118,6 @@ def llama_model_quantize(
+@@ -2089,41 +2156,6 @@
  # //
- 
- 
+ # // NextN / speculative draft model queries
+ # //
+-
+-
 -# // the DFlash variant the model loader picked from the head of the draft
 -# LLAMA_API enum llama_dflash_variant llama_model_dflash_variant(const struct llama_model * model);
 -@ctypes_function("llama_model_dflash_variant", [llama_model_p_ctypes], ctypes.c_int)
@@ -277,12 +323,10 @@ index 90c7a54..2191996 100644
 -    "llama_model_target_layer_ids_n", [llama_model_p_ctypes], ctypes.c_uint32
 -)
 -def llama_model_target_layer_ids_n(model: llama_model_p, /) -> int: ...
--
--
+ 
+ 
  # //
- # // Adapters
- # //
-@@ -3263,33 +3255,6 @@ def llama_batch_ext_set_embd_state(
+@@ -3263,33 +3295,6 @@
  ) -> bool: ...
  
  
@@ -316,10 +360,12 @@ index 90c7a54..2191996 100644
  # // Set if output embeddings should be available for the token at index idx in the batch
  # // Note: for now, this is equivalent to setting the output logits
  # LLAMA_API bool llama_batch_ext_set_output_embd(
-@@ -3562,163 +3527,6 @@ def llama_get_embeddings_seq(
+@@ -3560,163 +3565,6 @@
  # //
- 
- 
+ # // NextN / speculative decoding API
+ # //
+-
+-
 -# // Set whether the context outputs nextn embeddings or not
 -# // If masked == true,  output the embeddings only for the tokens with batch.logits != 0
 -# // If masked == false, output the embeddings for all tokens in the batch regardless of batch.logits
@@ -475,12 +521,10 @@ index 90c7a54..2191996 100644
 -    "llama_get_ctx_other", [llama_context_p_ctypes], llama_context_p_ctypes
 -)
 -def llama_get_ctx_other(ctx: llama_context_p, /) -> Optional[llama_context_p]: ...
--
--
+ 
+ 
  # // Get the backend sampled token for the ith token.
- # // With multiple outputs, sampler state advances when the token is accepted,
- # // not when it is read through this function.
-@@ -5216,6 +5024,7 @@ class llama_opt_params(ctypes.Structure):
+@@ -5216,6 +5064,7 @@
              ctypes.c_void_p,
          ),  # ggml_opt_get_optimizer_params - not implemented here
          ("get_opt_pars_ud", ctypes.c_void_p),
@@ -488,3 +532,233 @@ index 90c7a54..2191996 100644
      ]
  
  
+diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
+--- a/llama_cpp/llama.py
++++ b/llama_cpp/llama.py
+@@ -25,6 +25,7 @@
+     Deque,
+     Callable,
+     Dict,
++    Tuple,
+ )
+ from collections import deque
+ from pathlib import Path
+@@ -70,6 +71,10 @@
+         use_mmap: bool = True,
+         use_mlock: bool = False,
+         kv_overrides: Optional[Dict[str, Union[bool, int, float, str]]] = None,
++        n_cpu_moe: int = 0,
++        tensor_overrides: Optional[List[Tuple[str, str]]] = None,
++        lazy_mode: Optional[int] = None,
++        ple_path: Optional[str] = None,
+         # Context Params
+         seed: int = llama_cpp.LLAMA_DEFAULT_SEED,
+         n_ctx: int = 512,
+@@ -95,6 +100,7 @@
+         flash_attn: bool = False,
+         op_offload: Optional[bool] = None,
+         swa_full: Optional[bool] = None,
++        moe_cache_mib: int = 0,
+         # Sampling Params
+         no_perf: bool = False,
+         last_n_tokens_size: int = 64,
+@@ -117,6 +123,7 @@
+         # Misc
+         spm_infill: bool = False,
+         verbose: bool = True,
++        special_ausgeben: bool = False,
+         # Extra Params
+         **kwargs,  # type: ignore
+     ):
+@@ -156,6 +163,12 @@
+             use_mmap: Use mmap if possible.
+             use_mlock: Force the system to keep the model in RAM.
+             kv_overrides: Key-value overrides for the model.
++            n_cpu_moe: Keep the MoE experts of the first N layers in host memory (like --n-cpu-moe).
++            tensor_overrides: (regex, "CPU") pairs: matching tensors stay in host memory (like -ot).
++            lazy_mode: llama_lazy_mode (0 off, 1 auto, 2 on), None = library default.
++            ple_path: Extra GGUF holding the per-layer embedding table (like --ple).
++            moe_cache_mib: Device cache in MiB for experts kept in host memory, 0 = off.
++            special_ausgeben: Detokenize special tokens in completions (e.g. Qwen4's </think>), unless a caller passes special.
+             seed: RNG seed, -1 for random
+             n_ctx: Text context, 0 = from model
+             n_batch: Prompt processing maximum batch size
+@@ -308,6 +321,34 @@
+             ].key = b"\0"  # ensure sentinel element is zeroed
+             self.model_params.kv_overrides = self._kv_overrides_array
+ 
++        # Remi-AI-Services: Tensoren in den Hauptspeicher, wie -ot und
++        # --n-cpu-moe am llama-server (das erste passende Muster gilt).
++        # Unter 0 ist ein Fehler wie am Server, nicht still 0.
++        for name, wert in (("n_cpu_moe", n_cpu_moe), ("moe_cache_mib", moe_cache_mib)):
++            if wert < 0:
++                raise ValueError(f"{name} must be >= 0, got {wert}")
++        self.n_cpu_moe = n_cpu_moe
++        self.tensor_overrides = tensor_overrides
++        muster = []
++        for pattern, ziel in tensor_overrides or ():
++            # shortcut: nur der Hauptspeicher als Ziel; andere Geraete erst, wenn jemand sie braucht
++            if ziel.upper() != "CPU":
++                raise ValueError(f"tensor_overrides: only CPU is supported, not {ziel}")
++            muster.append(pattern)
++        for i in range(n_cpu_moe):
++            muster.append(r"blk\.%d\.ffn_(up|down|gate|gate_up)_(ch|)exps" % i)
++        if muster:
++            cpu = llama_cpp.ggml_backend_cpu_buffer_type()
++            self._tbo_muster = [m.encode("utf-8") for m in muster]
++            self._tbo_array = (llama_cpp.llama_model_tensor_buft_override * (len(muster) + 1))()
++            for i, m in enumerate(self._tbo_muster):
++                self._tbo_array[i].pattern = m
++                self._tbo_array[i].buft = cpu
++            self.model_params.tensor_buft_overrides = ctypes.cast(self._tbo_array, ctypes.c_void_p)
++        if lazy_mode is not None:
++            self.model_params.lazy_mode = lazy_mode
++        self.ple_path = ple_path
++
+         self.n_batch = min(n_ctx, n_batch)  # ???
+         self.n_threads = n_threads or max(multiprocessing.cpu_count() // 2, 1)
+         self.n_threads_batch = n_threads_batch or multiprocessing.cpu_count()
+@@ -363,6 +404,11 @@
+         if swa_full is not None:
+             self.context_params.swa_full = swa_full
+ 
++        self.moe_cache_mib = moe_cache_mib
++        if moe_cache_mib > 0:
++            self.context_params.moe_cache_size = moe_cache_mib * 1024 * 1024
++        self.special_ausgeben = special_ausgeben
++
+         #  KV cache quantization
+         if type_k is not None:
+             self.context_params.type_k = type_k
+@@ -389,6 +435,7 @@
+                     path_model=self.model_path,
+                     params=self.model_params,
+                     verbose=self.verbose,
++                    extra_pfade=[ple_path] if ple_path else (),
+                 )
+             )
+         )
+@@ -622,18 +669,20 @@
+         self,
+         tokens: List[int],
+         prev_tokens: Optional[List[int]] = None,
+-        special: bool = False,
++        special: Optional[bool] = None,
+     ) -> bytes:
+         """Detokenize a list of tokens.
+ 
+         Args:
+             tokens: The list of tokens to detokenize.
+             prev_tokens: The list of previous tokens. Offset mapping will be performed if provided.
+-            special: Whether to detokenize special tokens.
++            special: Whether to detokenize special tokens; None = special_ausgeben.
+ 
+         Returns:
+             The detokenized string.
+         """
++        if special is None:
++            special = self.special_ausgeben
+         return self.tokenizer_.detokenize(
+             tokens, prev_tokens=prev_tokens, special=special
+         )
+@@ -2161,6 +2210,10 @@
+                 llama_cpp.LLAMA_LOAD_MODE_MMAP_MLOCK,
+             ),
+             kv_overrides=self.kv_overrides,
++            n_cpu_moe=self.n_cpu_moe,
++            tensor_overrides=self.tensor_overrides,
++            lazy_mode=self.model_params.lazy_mode,
++            ple_path=self.ple_path,
+             # Context Params
+             seed=self._seed,
+             n_ctx=self.context_params.n_ctx,
+@@ -2187,6 +2240,7 @@
+             ),
+             op_offload=self.context_params.op_offload,
+             swa_full=self.context_params.swa_full,
++            moe_cache_mib=self.moe_cache_mib,
+             # Sampling Params
+             no_perf=self.context_params.no_perf,
+             last_n_tokens_size=self.last_n_tokens_size,
+@@ -2207,6 +2261,7 @@
+             # Misc
+             spm_infill=self.spm_infill,
+             verbose=self.verbose,
++            special_ausgeben=self.special_ausgeben,
+         )
+ 
+     def __setstate__(self, state):
+diff --git a/llama_cpp/_internals.py b/llama_cpp/_internals.py
+--- a/llama_cpp/_internals.py
++++ b/llama_cpp/_internals.py
+@@ -39,6 +39,7 @@
+         path_model: str,
+         params: llama_cpp.llama_model_params,
+         verbose: bool = True,
++        extra_pfade: Sequence[str] = (),
+     ):
+         self.path_model = path_model
+         self.params = params
+@@ -52,11 +53,22 @@
+ 
+         if not os.path.exists(path_model):
+             raise ValueError(f"Model path does not exist: {path_model}")
++        for pfad in extra_pfade:
++            if not os.path.exists(pfad):
++                raise ValueError(f"Model path does not exist: {pfad}")
+ 
+         with suppress_stdout_stderr(disable=verbose):
+-            model = llama_cpp.llama_model_load_from_file(
+-                self.path_model.encode("utf-8"), self.params
+-            )
++            if extra_pfade:
++                # Remi-AI-Services: weitere Teile (etwa eine PLE-Tabelle,
++                # --ple am llama-server) -- der Lader setzt sie hinter das
++                # Modell und prueft die Nummerierung nur fuer dessen Teile.
++                pfade = [self.path_model] + list(extra_pfade)
++                feld = (ctypes.c_char_p * len(pfade))(*[p.encode("utf-8") for p in pfade])
++                model = llama_cpp.llama_model_load_from_splits(feld, len(pfade), self.params)
++            else:
++                model = llama_cpp.llama_model_load_from_file(
++                    self.path_model.encode("utf-8"), self.params
++                )
+ 
+         if model is None:
+             raise ValueError(f"Failed to load model from file: {path_model}")
+@@ -184,20 +196,26 @@
+         return list(tokens[:n_tokens])
+ 
+     def token_to_piece(self, token: int, special: bool = False) -> bytes:
+-        buf = ctypes.create_string_buffer(32)
+-        llama_cpp.llama_token_to_piece(self.vocab, token, buf, 32, 0, special)
+-        return bytes(buf)
+-
+-    def detokenize(self, tokens: List[int], special: bool = False) -> bytes:
+-        output = b""
++        return self._stueck(token, special)
++
++    def _stueck(self, token: int, special: bool) -> bytes:
++        # Remi-AI-Services: ist der Puffer zu klein, meldet llama_token_to_piece
++        # -benoetigt; ein langes Sondertoken fiel sonst still aus dem Text.
+         size = 32
+-        buffer = (ctypes.c_char * size)()
+-        for token in tokens:
++        for _ in range(2):
++            buffer = (ctypes.c_char * size)()
+             n = llama_cpp.llama_token_to_piece(
+                 self.vocab, llama_cpp.llama_token(token), buffer, size, 0, special
+             )
+-            assert n <= size
+-            output += bytes(buffer[:n])
++            if n >= 0:
++                return bytes(buffer[:n])
++            size = -n
++        raise RuntimeError(f"llama_token_to_piece: token {token} needs {size} bytes")
++
++    def detokenize(self, tokens: List[int], special: bool = False) -> bytes:
++        output = b""
++        for token in tokens:
++            output += self._stueck(token, special)
+         # NOTE: Llama1 models automatically added a space at the start of the prompt
+         # this line removes a leading space if the first token is a beginning of sentence token
+         return (

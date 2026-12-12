@@ -8,6 +8,7 @@ geprueft werden die Bewertung der Antwort, der Abgleich der Vorgabewerte und
 was die venv-Probe aufruft.
 """
 import os
+import shutil
 import tempfile
 import types
 import unittest
@@ -30,6 +31,66 @@ class TestAntwort(unittest.TestCase):
         for text in ("", "Pa ris", "Lyon", "ParisParisParis Paris Paris Paris Paris",
                      "Parisian"):
             self.assertFalse(rauchtest.antwort_richtig(text), text)
+
+
+class TestSonderzeichen(unittest.TestCase):
+    """special_ausgeben (Bau b2): Steuer-Tokens wie Qwen4s </think> stehen
+    nur im Text, wenn eingeschaltet."""
+
+    class _Llm:
+        def __init__(self, wirkt=True):
+            self.special_ausgeben = False
+            self.wirkt = wirkt
+
+        def token_eos(self):
+            return 7
+
+        def detokenize(self, tokens, special=None):
+            if special is None:
+                special = self.special_ausgeben
+            return b"<|im_end|>" if special and self.wirkt else b""
+
+    def test_wirkt(self):
+        llm = self._Llm()
+        self.assertEqual(rauchtest.sonderzeichen_funde(llm), [])
+        self.assertFalse(llm.special_ausgeben)
+
+    def test_wirkt_nicht(self):
+        self.assertTrue(rauchtest.sonderzeichen_funde(self._Llm(wirkt=False)))
+
+    def test_rad_ohne_den_parameter(self):
+        class Alt:
+            def token_eos(self):
+                return 7
+
+            def detokenize(self, tokens, special=False):
+                return b""
+        self.assertTrue(rauchtest.sonderzeichen_funde(Alt()))
+
+
+class TestParameterBau2(unittest.TestCase):
+    """Llama.__init__ schluckt Unbekanntes ueber **kwargs -- ein Rad ohne
+    die Parameter aus Bau 2 (oder ein vertippter Name) liefe sonst still
+    ohne sie."""
+
+    def test_alle_da(self):
+        class Llama:
+            def __init__(self, model_path, *, n_cpu_moe=0, tensor_overrides=None, lazy_mode=None,
+                         moe_cache_mib=0, ple_path=None, special_ausgeben=False, **kwargs):
+                pass
+        self.assertEqual(rauchtest.parameter_funde(Llama), [])
+
+    def test_einer_fehlt(self):
+        class Llama:
+            def __init__(self, model_path, *, n_cpu_moe=0, tensor_overrides=None, lazy_mode=None,
+                         moe_cache_mib=0, special_ausgeben=False, **kwargs):
+                pass
+        funde = rauchtest.parameter_funde(Llama)
+        self.assertEqual(len(funde), 1)
+        self.assertIn("ple_path", funde[0])
+
+    def test_namen_wie_in_der_bindung(self):
+        self.assertEqual(set(rauchtest.PARAMETER_BAU2), set(TestBindungBau2.NEU))
 
 
 class TestGpu(unittest.TestCase):
@@ -126,6 +187,135 @@ class TestVorgaben(unittest.TestCase):
         self.assertIn("kv_unified", rauchtest.KONTEXT_VORGABEN)
         self.assertIn("n_gpu_layers", rauchtest.MODELL_VORGABEN)
         self.assertIn("load_mtp", rauchtest.MODELL_VORGABEN)
+
+
+class TestBindungBau2(unittest.TestCase):
+    """Die Parameter aus Bau 2 ueberleben einen Pickle-Rundweg: __setstate__
+    ruft __init__(**__getstate__())."""
+
+    NEU = ("n_cpu_moe", "tensor_overrides", "lazy_mode", "moe_cache_mib",
+           "ple_path", "special_ausgeben")
+
+    def test_neue_parameter_im_zustand(self):
+        import ast
+        with tempfile.TemporaryDirectory() as tmp:
+            pfad = os.path.join(bau.bindung_vorbereiten(tmp), "llama.py")
+            with open(pfad, encoding="utf-8") as f:
+                baum = ast.parse(f.read())
+        klasse = next(k for k in baum.body if isinstance(k, ast.ClassDef) and k.name == "Llama")
+        methoden = {m.name: m for m in klasse.body if isinstance(m, ast.FunctionDef)}
+        init = [a.arg for a in methoden["__init__"].args.kwonlyargs]
+        zustand = [k.arg for n in ast.walk(methoden["__getstate__"])
+                   if isinstance(n, ast.Call) for k in n.keywords]
+        for name in self.NEU:
+            self.assertIn(name, init)
+            self.assertIn(name, zustand)
+
+
+class TestLangeStuecke(unittest.TestCase):
+    """Ein Token, dessen Text laenger ist als der 32-Byte-Puffer (lange
+    Sondertokens anderer Modelle), fiel bisher still weg: llama_token_to_piece
+    meldet dann -benoetigt, und buffer[:n] mit n < 0 ist leer."""
+
+    STUECKE = {1: b"kurz", 2: b"<|" + b"x" * 60 + b"|>", 3: b" Ende"}
+
+    def _internals(self, tmp):
+        import importlib.util
+        import sys
+
+        import numpy  # noqa: F401 -- vor patch.dict: numpy laedt nur einmal je Prozess
+        ordner = bau.bindung_vorbereiten(tmp)
+        paket = types.ModuleType("llama_cpp")
+        paket.__path__ = [ordner]
+        stumpf = types.ModuleType("llama_cpp.llama_cpp")
+        stumpf.__getattr__ = lambda name: mock.MagicMock(name=name)
+        stumpf.llama_token = lambda t: t
+        aufrufe = []
+
+        def token_to_piece(vocab, token, buf, laenge, lstrip, special):
+            stueck = self.STUECKE[token]
+            aufrufe.append(laenge)
+            if len(stueck) > laenge:
+                return -len(stueck)
+            buf[:len(stueck)] = stueck
+            return len(stueck)
+        stumpf.llama_token_to_piece = token_to_piece
+        paket.llama_cpp = stumpf
+        module = {"llama_cpp": paket, "llama_cpp.llama_cpp": stumpf}
+        with mock.patch.dict(sys.modules, module):
+            spec = importlib.util.spec_from_file_location(
+                "llama_cpp._internals", os.path.join(ordner, "_internals.py"))
+            modul = importlib.util.module_from_spec(spec)
+            sys.modules["llama_cpp._internals"] = modul
+            spec.loader.exec_module(modul)
+
+        class Modell(modul.LlamaModel):
+            # ohne Bibliothek: kein Laden, kein Freigeben
+            def __init__(self):
+                self.vocab = None
+
+            def __del__(self):
+                pass
+
+            def token_bos(self):
+                return 0
+        return Modell(), aufrufe
+
+    def test_detokenize_mit_langem_stueck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            modell, aufrufe = self._internals(tmp)
+        text = modell.detokenize([1, 2, 3], special=True)
+        self.assertEqual(text, b"kurz" + self.STUECKE[2] + b" Ende")
+        self.assertIn(64, aufrufe)
+
+    def test_token_to_piece_mit_langem_stueck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            modell, _ = self._internals(tmp)
+        self.assertEqual(modell.token_to_piece(2, special=True), self.STUECKE[2])
+        self.assertEqual(modell.token_to_piece(1), b"kurz")
+
+
+class TestNegativeWerte(unittest.TestCase):
+    """n_cpu_moe und moe_cache_mib unter 0 sind ein Fehler wie am
+    llama-server ("invalid value"), nicht still 0 -- sonst liefe ein
+    Konfigurationsfehler als Volllauf auf der GPU."""
+
+    def setUp(self):
+        import importlib
+        import sys
+
+        import numpy  # noqa: F401 -- C-Erweiterung: vor dem Aufraeumen geladen lassen
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        ordner = bau.bindung_vorbereiten(tmp)
+        attrappe = lambda name: mock.MagicMock(name=name)  # noqa: E731
+        paket = types.ModuleType("llama_cpp")
+        paket.__path__ = [ordner]
+        paket.__getattr__ = attrappe
+        stumpf = types.ModuleType("llama_cpp.llama_cpp")
+        stumpf.__getattr__ = attrappe
+        vorher = {k: v for k, v in sys.modules.items() if k.split(".")[0] == "llama_cpp"}
+
+        def aufraeumen():
+            for k in [k for k in sys.modules if k.split(".")[0] == "llama_cpp"]:
+                del sys.modules[k]
+            sys.modules.update(vorher)
+        self.addCleanup(aufraeumen)
+        sys.modules.update({"llama_cpp": paket, "llama_cpp.llama_cpp": stumpf})
+        self.Llama = importlib.import_module("llama_cpp.llama").Llama
+
+    def _fehler(self, **kw):
+        with self.assertRaises(ValueError) as f:
+            self.Llama("gibt-es-nicht.gguf", verbose=False, **kw)
+        return str(f.exception)
+
+    def test_negativ_ist_ein_fehler(self):
+        self.assertIn("n_cpu_moe", self._fehler(n_cpu_moe=-1))
+        self.assertIn("moe_cache_mib", self._fehler(moe_cache_mib=-1))
+
+    def test_null_ist_erlaubt(self):
+        # bis zum Modellpfad: die Werte selbst sind in Ordnung
+        self.assertIn("Model path does not exist", self._fehler(n_cpu_moe=0, moe_cache_mib=0))
 
 
 class TestVenvProbe(unittest.TestCase):

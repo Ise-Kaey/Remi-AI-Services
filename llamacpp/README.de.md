@@ -18,6 +18,33 @@ aus EINEM CMake-Lauf: beide tragen byte-gleich dieselben Bibliotheken.
 |---|---|---|
 | 1 | Räder aus PrismMLs fertigen Release-Paketen plus gepatchter Bindung: Messräder (Bau 0) | keine, nur Artefakte des Workflow-Laufs |
 | 2 | Eigener CMake-Bau aus [`quelle/`](quelle), Server-Archiv und Rad aus einem Bau | `llamacpp-ba8becb-b1-windows`, `-linux`, `-macos` |
+| 3 | Bau 2: drei Patches aus Upstream-llama.cpp auf `quelle/`, weitere Parameter im Rad | `llamacpp-ba8becb-b2-windows`, `-linux`, `-macos` |
+
+## Bau 2
+
+`quelle/` bleibt PrismMLs `ba8becb`. Vor dem CMake-Lauf kopiert
+`bau.py --packen` sie und wendet die Patches aus [`patches/`](patches) mit
+`git apply` an. Jeder Patch nennt im Kopf seinen Upstream-Commit und was an
+PrismMLs Code angepasst werden musste.
+
+| Patch | Upstream llama.cpp | Was |
+|---|---|---|
+| `01-qwen4-vokabel.patch` | `74e7f44` | kennt den Pre-Tokenizer `qwen4` (`ignore_merges`): Qwen4 lädt ohne `--override-kv tokenizer.ggml.pre=str:qwen35`; `reasoning_effort: "off"` schaltet das Denken ab wie `"none"` |
+| `02-ple-shards.patch` | `5f490d7` | `--ple <datei>` (Alias `--shard`): weitere GGUF-Dateien von beliebigem Ort, nach dem Modell geladen, etwa eine Per-Layer-Embedding-Tabelle statt des nummerierten zweiten Teils |
+| `03-mtp-hnorm.patch` | `0a06981` | normiert die versteckte Eingabe von Qwen4s MTP-Kopf über die volle Breite `hc*n_embd` (bessere Annahme ab dem zweiten Entwurfstoken) |
+
+Beispiel: DASLabs Qwen4 mit der n-gram-Tabelle als eigener Datei. Der
+nummerierte zweite Teil darf fehlen:
+
+```
+llama-server -m Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --ple ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf
+```
+
+Das Rad bekommt die passenden Parameter (siehe Änderungen an der Bindung).
+[`pruefen/tokenizer.py`](pruefen/tokenizer.py) prüft den Tokenizer gegen die
+`tokenizer.json` des Modells: jede Vokabel, die für sich ein Wortstück der
+Trennregel ist, muss ihre eigene ID werden. Bau 1 mit dem Override wich bei
+201 Vokabeln ab.
 
 ## Varianten
 
@@ -50,7 +77,7 @@ Radname: `llama_cpp_python-0.3.38+prism.b12303.ba8becb.<art>.b<bau>-py3-none-<pl
 ## Das Rad allein installieren
 
 ```
-pip install llama_cpp_python-0.3.38+prism.b12303.ba8becb.cpu.b1-py3-none-win_amd64.whl
+pip install llama_cpp_python-0.3.38+prism.b12303.ba8becb.cpu.b2-py3-none-win_amd64.whl
 ```
 
 pip installiert die Abhängigkeiten wie gewohnt mit: `typing-extensions`,
@@ -63,7 +90,7 @@ Das Extra `cuda` installiert die Laufzeit aus pip
 (`nvidia-cuda-runtime-cu12`, `nvidia-cublas-cu12`):
 
 ```
-pip install "llama_cpp_python-0.3.38+prism.b12303.ba8becb.cu128.b1-py3-none-win_amd64.whl[cuda]"
+pip install "llama_cpp_python-0.3.38+prism.b12303.ba8becb.cu128.b2-py3-none-win_amd64.whl[cuda]"
 ```
 
 Diese Pakete legen die Bibliotheken unter `site-packages/nvidia/*/bin`
@@ -97,7 +124,9 @@ Kein Rad verlässt den Bau ungeprüft:
    PyPI, ein Selbsttest, der die Vorgabewerte der Bibliothek über die Bindung
    zurückliest, und (wo der Runner rechnen kann) eine feste Frage an
    Ternary-Bonsai-2-4B (PQ2_0), die richtig beantwortet werden muss. „Laden
-   ist nicht rechnen.“
+   ist nicht rechnen.“ Seit Bau 2 lädt er das Modell mit `n_cpu_moe` und
+   `tensor_overrides`, und `special_ausgeben` muss das Ende-Token in den Text
+   bringen.
 4. **Startprobe** (eigener Bau): das Server-Archiv wird ausgepackt,
    `llama-server --version` muss starten und PrismMLs Stand melden
    (`build 12303, commit ba8becb`). Unter Linux darf keine Bibliothek mehr
@@ -142,6 +171,8 @@ oder 2–5 % schneller, mit einer Ausnahme (unten).
   Ohne GPU landet alles im RAM. Für den Betrieb `-c` setzen.
 - Die Zeile `offloaded N/N layers to GPU` zeigt `llama-server` erst ab `-lv 4`;
   `--list-devices` nennt die Geräte.
+- Das Rad lädt keinen MTP-Kopf: spekulatives Dekodieren mit Qwen4s MTP ist
+  Sache des `llama-server`.
 
 ## Änderungen an der Bindung
 
@@ -164,6 +195,24 @@ ihn an PrismMLs `llama.h` an:
   Modell an „no backends are loaded“.
 - Die Multimodal-Bindung (`mtmd_cpp.py`) fällt weg; PrismMLs `mtmd.h` fehlen
   20 ihrer Funktionen. `libmtmd` selbst liegt weiter im Rad.
+- Seit Bau 2 nimmt `Llama(...)`:
+  - `n_cpu_moe=N`: die MoE-Experten der ersten N Schichten bleiben im
+    Hauptspeicher (wie `--n-cpu-moe`); unter 0 ist ein Fehler, wie am Server;
+  - `tensor_overrides=[(regex, "CPU")]`: wie `-ot regex=CPU`, Ziel ist nur
+    der Hauptspeicher;
+  - `lazy_mode` 0/1/2 (`llama_lazy_mode`), `None` lässt die Vorgabe der
+    Bibliothek;
+  - `moe_cache_mib`: Gerätecache für die Experten im Hauptspeicher
+    (`--moe-cache-mib`), nicht unter 0;
+  - `ple_path`: wie `--ple`, geladen über `llama_model_load_from_splits`;
+  - `special_ausgeben=True`: Antworten detokenisieren Sondertokens. Bei Qwen4
+    sind `<think>` und `</think>` Steuer-Tokens; ohne das fällt `</think>`
+    still aus dem Text, und das Denken lässt sich nicht mehr von der Antwort
+    trennen. Ein ausdrückliches `detokenize(..., special=...)` geht vor.
+- Stücke über 32 Bytes: `llama_token_to_piece` meldet die nötige Größe; die
+  Bindung ruft es dann mit einem so großen Puffer noch einmal auf. Vorher fiel
+  ein solches Token (ein langes Sondertoken mancher Modelle) wortlos aus dem
+  Text, und `token_to_piece` gab den ganzen 32-Byte-Puffer zurück.
 
 ## Selbst bauen
 
@@ -175,7 +224,7 @@ python llamacpp/bau.py --packen --variante win-cpu --bau build/win-cpu --aus dis
 python llamacpp/bau.py --startprobe build/probe --variante win-cpu --aus dist
 ```
 
-`--packen` ist der eigene Bau: Strukturprüfung, CMake-Lauf mit Ninja,
+`--packen` ist der eigene Bau: Strukturprüfung, gepatchte Kopie von `quelle/` (mit den alten Zeitstempeln; weichen die Patches vom letzten Bau im selben `--bau` ab, wird dieser Ordner vorher geleert, damit nichts Veraltetes überlebt), CMake-Lauf mit Ninja,
 Server-Archiv und Rad. Braucht CMake, Ninja und den Compiler, für `cuda` das
 CUDA-Toolkit 12.8, für Vulkan in `win-cpu`/`linux-cpu` `glslc` und die
 SPIRV-Header (Vulkan-SDK). Im Container `manylinux_2_28` gibt es kein

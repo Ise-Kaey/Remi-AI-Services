@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Hugging-Face-tokenizer.json fuer llamacpp/pruefen/tokenizer.py (fremde Daten, lokal)
+tokenizer/

@@ -83,6 +83,17 @@ WEGGELASSEN = ("models", "docs")
 #: DFlash-API, llama_model_meta_arr_*).
 PATCH = os.path.join(HIER, "bindung.patch")
 
+#: Upstream-Fixes, die PrismMLs Stand fehlen -- von Hand an ihn angepasst, je
+#: Datei ein Upstream-Commit (der Kopf nennt ihn und was weggelassen ist).
+#: quelle/ bleibt unveraendert; gebaut wird eine gepatchte Kopie
+#: (quelle_vorbereiten). Reihenfolge = Anwendungsreihenfolge.
+PATCH_ORDNER = os.path.join(HIER, "patches")
+QUELL_PATCHES = (
+    "01-qwen4-vokabel.patch",
+    "02-ple-shards.patch",
+    "03-mtp-hnorm.patch",
+)
+
 #: Dateien der Bindung, die NICHT ins Rad kommen -- als Liste statt im Patch,
 #: der sonst 2400 Zeilen geloeschten Text truege.
 #:   llama_cpp_ext.py  reicht nur Funktionen weiter, die PrismML nicht hat.
@@ -115,7 +126,7 @@ STRUKTUR_AUSNAHMEN = ANONYM + ("LLAMA_MAX_DEVICES",)
 #: Die Baunummer zum selben Stand. Ein veroeffentlichter Tag wird nie
 #: ersetzt; ein besserer Bau desselben Stands bekommt die naechste Nummer.
 #: Bau 0 ist reserviert: die Messraeder aus PrismMLs Paketen (Schritt 1).
-BAU = 1
+BAU = 2
 
 #: Variante -> System (der Tag-Teil). Dieselben Namen wie Remis LLAMA_PAKETE.
 VARIANTEN = {
@@ -438,6 +449,62 @@ def _nachbar(name: str):
     return modul
 
 
+def quelle_vorbereiten(ziel: str, quelle: str = QUELLE) -> str:
+    """
+    quelle/ nach ``ziel`` kopieren und QUELL_PATCHES anwenden; gibt ``ziel``
+    zurueck. Ein Patch, der nicht passt, bricht ab (CalledProcessError) --
+    lieber kein Bau als einer ohne den Fix. git darf nicht hinaufsteigen
+    (siehe bindung_vorbereiten).
+    """
+    _leeren(ziel)
+    oben = os.path.abspath(quelle)
+    # WEGGELASSEN gilt nur fuer die oberste Ebene: src/models/ gehoert dazu.
+    shutil.copytree(quelle, ziel, ignore=lambda ordner, namen: (
+        [n for n in namen if n in WEGGELASSEN] if os.path.abspath(ordner) == oben else []))
+    env = dict(os.environ)
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.abspath(ziel))
+    for name in QUELL_PATCHES:
+        # Ohne autocrlf=false schriebe git ausserhalb eines Repos CRLF.
+        _lauf(["git", "-c", "core.autocrlf=false", "apply", os.path.join(PATCH_ORDNER, name)],
+              cwd=ziel, env=env)
+    return ziel
+
+
+#: Im Bauordner: Pruefsumme der Quellpatches des letzten Baus.
+PATCH_STEMPEL = ".quell-patches"
+
+
+def patch_stempel() -> str:
+    h = hashlib.sha256()
+    for name in QUELL_PATCHES:
+        h.update(name.encode("utf-8") + b"\0")
+        with open(os.path.join(PATCH_ORDNER, name), "rb") as f:
+            h.update(f.read())
+    return h.hexdigest()
+
+
+def bauordner_abgleichen(bau_ordner: str) -> None:
+    """
+    quelle_vorbereiten behaelt die Zeitstempel von quelle/ (sonst baute Ninja
+    jedes Mal alles neu). Faellt ein Patch weg, haette die Datei wieder ihren
+    alten Zeitstempel -- aelter als ihr .obj, Ninja baute sie nicht neu und
+    das Programm truege still den alten Patch. Darum leeren andere oder
+    unbekannte Patches als beim letzten Bau den Bauordner.
+    """
+    stempel = patch_stempel()
+    pfad = os.path.join(bau_ordner, PATCH_STEMPEL)
+    try:
+        with open(pfad, encoding="ascii") as f:
+            gleich = f.read().strip() == stempel
+    except OSError:
+        gleich = False
+    if not gleich:
+        _leeren(bau_ordner)
+    os.makedirs(bau_ordner, exist_ok=True)
+    with open(pfad, "w", encoding="ascii", newline="\n") as f:
+        f.write(stempel + "\n")
+
+
 def bindung_vorbereiten(ziel: str, patchen: bool = True) -> str:
     """
     bindung/llama_cpp nach ``ziel`` kopieren, BINDUNG_WEG entfernen und
@@ -457,7 +524,8 @@ def bindung_vorbereiten(ziel: str, patchen: bool = True) -> str:
             os.remove(os.path.join(paket, datei))
         env = dict(os.environ)
         env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.abspath(ziel))
-        _lauf(["git", "apply", PATCH], cwd=ziel, env=env)
+        # Ohne autocrlf=false schriebe git ausserhalb eines Repos CRLF.
+        _lauf(["git", "-c", "core.autocrlf=false", "apply", PATCH], cwd=ziel, env=env)
     return paket
 
 
@@ -827,7 +895,8 @@ def _version_setzen(paket: str, version: str) -> None:
 
 def _hinweis(variante: str, herkunft: str) -> str:
     bibliotheken = ("unveraendert aus PrismMLs Release-Paket %s" % PRISM_PAKETE[variante][0]
-                    if herkunft == "prism" else "eigener Bau aus llamacpp/quelle/")
+                    if herkunft == "prism" else "eigener Bau aus llamacpp/quelle/ mit llamacpp/patches/: %s"
+                    % ", ".join(QUELL_PATCHES))
     return (
         "llama-cpp-python mit llama.cpp von PrismML\n"
         "\n"
@@ -1321,7 +1390,9 @@ def main(argv=None) -> int:
             for zeile in abweichend:
                 print("  " + zeile)
             return 1
-        bauen(QUELLE, a.bau, a.variante)
+        quelle = quelle_vorbereiten(a.bau.rstrip("/\\") + "-quelle")
+        bauordner_abgleichen(a.bau)
+        bauen(quelle, a.bau, a.variante)
         archiv, rad = packen(a.bau, QUELLE, a.variante, a.aus)
         print("[OK] %s" % os.path.basename(archiv))
         print("[OK] %s" % os.path.basename(rad))

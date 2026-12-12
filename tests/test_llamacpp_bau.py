@@ -12,6 +12,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -30,7 +31,7 @@ ATTRAPPE = "ba8becb" + "0" * 33
 class _Stand(unittest.TestCase):
     def setUp(self):
         for name, wert in (("QUELLE_COMMIT", ATTRAPPE), ("BINDUNG_VERSION", "0.3.38"),
-                           ("BAU", 1)):
+                           ("BAU", 2)):
             p = mock.patch.object(bau, name, wert)
             p.start()
             self.addCleanup(p.stop)
@@ -39,27 +40,27 @@ class _Stand(unittest.TestCase):
 class TestVertrag(_Stand):
     def test_tag_passt_zum_forgejo_muster(self):
         # forgejo.yml laesst nur ^[a-z0-9]+-[0-9a-f]{7}(-b[0-9]+)?-[a-z]+$ durch
-        self.assertEqual(bau.tag("win-cuda"), "llamacpp-ba8becb-b1-windows")
-        self.assertEqual(bau.tag("macos"), "llamacpp-ba8becb-b1-macos")
+        self.assertEqual(bau.tag("win-cuda"), "llamacpp-ba8becb-b2-windows")
+        self.assertEqual(bau.tag("macos"), "llamacpp-ba8becb-b2-macos")
         for welches in ("windows", "linux", "macos"):
             self.assertRegex(bau.tag(welches), r"^[a-z0-9]+-[0-9a-f]{7}(-b[0-9]+)?-[a-z]+$")
 
     def test_paketnamen(self):
-        self.assertEqual(bau.paket_name("win-cpu"), "llamacpp-ba8becb-b1-win-cpu.zip")
-        self.assertEqual(bau.paket_name("linux-cuda"), "llamacpp-ba8becb-b1-linux-cuda.tar.gz")
-        self.assertEqual(bau.paket_name("macos-arm64"), "llamacpp-ba8becb-b1-macos-arm64.tar.gz")
+        self.assertEqual(bau.paket_name("win-cpu"), "llamacpp-ba8becb-b2-win-cpu.zip")
+        self.assertEqual(bau.paket_name("linux-cuda"), "llamacpp-ba8becb-b2-linux-cuda.tar.gz")
+        self.assertEqual(bau.paket_name("macos-arm64"), "llamacpp-ba8becb-b2-macos-arm64.tar.gz")
 
     def test_radname_traegt_art_und_bau(self):
         self.assertEqual(bau.rad_version("win-cuda", "eigen"),
-                         "0.3.38+prism.b12303.ba8becb.cu128.b1")
+                         "0.3.38+prism.b12303.ba8becb.cu128.b2")
         self.assertEqual(bau.rad_name("win-cuda", "eigen"),
-                         "llama_cpp_python-0.3.38+prism.b12303.ba8becb.cu128.b1"
+                         "llama_cpp_python-0.3.38+prism.b12303.ba8becb.cu128.b2"
                          "-py3-none-win_amd64.whl")
         self.assertEqual(bau.rad_name("linux-cpu", "eigen"),
-                         "llama_cpp_python-0.3.38+prism.b12303.ba8becb.cpu.b1"
+                         "llama_cpp_python-0.3.38+prism.b12303.ba8becb.cpu.b2"
                          "-py3-none-manylinux_2_28_x86_64.whl")
         self.assertEqual(bau.rad_name("macos-arm64", "eigen"),
-                         "llama_cpp_python-0.3.38+prism.b12303.ba8becb.metal.b1"
+                         "llama_cpp_python-0.3.38+prism.b12303.ba8becb.metal.b2"
                          "-py3-none-macosx_14_0_arm64.whl")
         self.assertEqual(bau.rad_art("linux-cuda", "eigen"), "cu128")
 
@@ -221,6 +222,10 @@ class TestStand(unittest.TestCase):
         self.assertRegex(bau.BINDUNG_COMMIT, r"^[0-9a-f]{40}$")
         self.assertEqual(bau.BINDUNG_VERSION, "0.3.38")
 
+    def test_baunummer(self):
+        # Bau 2: Quellpatches (patches/) und die neuen Rad-Parameter
+        self.assertEqual(bau.BAU, 2)
+
     def test_quellkopien_liegen_im_repo(self):
         self.assertTrue(os.path.isfile(os.path.join(bau.QUELLE, "include", "llama.h")))
         self.assertTrue(os.path.isfile(os.path.join(bau.BINDUNG, "llama_cpp", "llama_cpp.py")))
@@ -310,6 +315,177 @@ class TestCmake(unittest.TestCase):
             self.assertIn("-DGGML_VULKAN=ON", bau.cmake_argumente("linux-cpu"))
             self.assertNotIn("-DGGML_VULKAN=ON", bau.cmake_argumente("win-cuda"))
             self.assertNotIn("-DGGML_VULKAN=ON", bau.cmake_argumente("macos-arm64"))
+
+
+class TestBindungLf(unittest.TestCase):
+    """Auch mit core.autocrlf=true (Windows-Runner) schreibt git apply die
+    gepatchte Bindung mit LF -- sonst unterschiede sich das win-Rad
+    bytegenau von den uebrigen."""
+
+    def test_gepatchte_bindung_bleibt_lf(self):
+        env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.autocrlf",
+               "GIT_CONFIG_VALUE_0": "true"}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, env):
+            paket = bau.bindung_vorbereiten(tmp)
+            for name in ("llama.py", "llama_cpp.py", "_internals.py"):
+                with open(os.path.join(paket, name), "rb") as f:
+                    self.assertFalse(b"\r" in f.read(), name)
+
+
+class TestBauordnerAbgleich(unittest.TestCase):
+    """Die gepatchte Kopie behaelt die Zeitstempel von quelle/ (sonst baute
+    Ninja jedes Mal alles neu). Faellt ein Patch weg, waere die Datei wieder
+    aelter als ihr .obj -- also: andere oder unbekannte Patches als beim
+    letzten Bau leeren den Bauordner."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.patches = os.path.join(self.tmp, "patches")
+        os.makedirs(self.patches)
+        self._patch("a.patch", "eins")
+        for name, wert in (("PATCH_ORDNER", self.patches), ("QUELL_PATCHES", ("a.patch",))):
+            p = mock.patch.object(bau, name, wert)
+            p.start()
+            self.addCleanup(p.stop)
+        self.bau = os.path.join(self.tmp, "bau")
+
+    def _patch(self, name, inhalt):
+        with open(os.path.join(self.patches, name), "w", encoding="utf-8") as f:
+            f.write(inhalt)
+
+    def _alt(self):
+        os.makedirs(self.bau, exist_ok=True)
+        alt = os.path.join(self.bau, "x.obj")
+        open(alt, "w").close()
+        return alt
+
+    def test_neuer_ordner(self):
+        bau.bauordner_abgleichen(self.bau)
+        self.assertTrue(os.path.isfile(os.path.join(self.bau, bau.PATCH_STEMPEL)))
+
+    def test_gleiche_patches_behalten_den_bau(self):
+        bau.bauordner_abgleichen(self.bau)
+        alt = self._alt()
+        bau.bauordner_abgleichen(self.bau)
+        self.assertTrue(os.path.isfile(alt))
+
+    def test_geaenderter_patch_leert(self):
+        bau.bauordner_abgleichen(self.bau)
+        alt = self._alt()
+        self._patch("a.patch", "zwei")
+        bau.bauordner_abgleichen(self.bau)
+        self.assertFalse(os.path.exists(alt))
+        bau.bauordner_abgleichen(self.bau)  # danach wieder gleich
+        self.assertTrue(os.path.isfile(os.path.join(self.bau, bau.PATCH_STEMPEL)))
+
+    def test_entfernter_patch_leert(self):
+        self._patch("b.patch", "drei")
+        with mock.patch.object(bau, "QUELL_PATCHES", ("a.patch", "b.patch")):
+            bau.bauordner_abgleichen(self.bau)
+        alt = self._alt()
+        bau.bauordner_abgleichen(self.bau)
+        self.assertFalse(os.path.exists(alt))
+
+    def test_ordner_ohne_stempel_leert(self):
+        alt = self._alt()
+        bau.bauordner_abgleichen(self.bau)
+        self.assertFalse(os.path.exists(alt))
+
+
+class TestQuellPatches(unittest.TestCase):
+    """Die Upstream-Patches: quelle/ bleibt PrismMLs Stand, gebaut wird eine
+    gepatchte Kopie (wie bei bindung.patch)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.mkdtemp()
+        cls.vorher = _summe(os.path.join(bau.QUELLE, "src", "models", "qwen4exp.cpp"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            cls.kopie = bau.quelle_vorbereiten(os.path.join(cls._tmp, "quelle"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls._tmp, ignore_errors=True)
+
+    def _lesen(self, *teile):
+        with open(os.path.join(self.kopie, *teile), encoding="utf-8") as f:
+            return f.read()
+
+    def test_patches_liegen_vor(self):
+        self.assertTrue(bau.QUELL_PATCHES)
+        for name in bau.QUELL_PATCHES:
+            with open(os.path.join(bau.PATCH_ORDNER, name), "rb") as f:
+                roh = f.read()
+            self.assertNotIn(b"\r", roh, name)
+            kopf = roh[:roh.index(b"diff --git")]
+            self.assertRegex(kopf.decode("utf-8"), r"Upstream: ggml-org/llama\.cpp@[0-9a-f]{7}", name)
+
+    def test_quelle_bleibt_unveraendert(self):
+        self.assertEqual(_summe(os.path.join(bau.QUELLE, "src", "models", "qwen4exp.cpp")),
+                         self.vorher)
+        self.assertNotEqual(_summe(os.path.join(self.kopie, "src", "models", "qwen4exp.cpp")),
+                            self.vorher)
+
+    def test_weggelassenes_bleibt_draussen(self):
+        for teil in bau.WEGGELASSEN:
+            self.assertFalse(os.path.exists(os.path.join(self.kopie, teil)), teil)
+
+    def test_kopie_bleibt_lf(self):
+        with open(os.path.join(self.kopie, "src", "models", "qwen4exp.cpp"), "rb") as f:
+            self.assertNotIn(b"\r", f.read())
+
+    def test_mtp_hnorm(self):
+        self.assertIn("hc*n_embd", self._lesen("src", "models", "qwen4exp.cpp"))
+
+    def test_qwen4_vokabel(self):
+        vokabel = self._lesen("src", "llama-vocab.cpp")
+        zweig = vokabel[vokabel.index('tokenizer_pre == "qwen4"'):][:200]
+        self.assertIn("LLAMA_VOCAB_PRE_TYPE_QWEN35", zweig)
+        self.assertIn("ignore_merges = true", zweig)
+        self.assertIn('reasoning_effort == "none" || reasoning_effort == "off"',
+                      self._lesen("tools", "server", "server-common.cpp"))
+
+    def test_ple_shards(self):
+        self.assertIn('{"--ple", "--shard"}', self._lesen("common", "arg.cpp"))
+        kopf = self._lesen("common", "common.h")
+        self.assertIn("std::vector<std::string> shards;", kopf)
+        self.assertIn("common_model_load(const std::vector<std::string> & paths", kopf)
+        self.assertIn("is_ple_only", self._lesen("src", "llama-model-loader.cpp"))
+        # --fit misst mit allen Teilen, sonst fehlte ihm die PLE-Tabelle
+        self.assertNotRegex(self._lesen("common", "fit.cpp"), r"\bpath_model\b")
+        self.assertIn("common_model_load(params.model.get_paths(), mparams)",
+                      self._lesen("common", "common.cpp"))
+
+    def test_nicht_passender_patch_bricht_ab(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kaputt = os.path.join(tmp, "99-kaputt.patch")
+            with open(kaputt, "w", encoding="utf-8", newline="\n") as f:
+                f.write("Upstream: ggml-org/llama.cpp@0000000\n\n"
+                        "diff --git a/gibtsnicht.txt b/gibtsnicht.txt\n"
+                        "--- a/gibtsnicht.txt\n+++ b/gibtsnicht.txt\n"
+                        "@@ -1 +1 @@\n-alt\n+neu\n")
+            with mock.patch.object(bau, "PATCH_ORDNER", tmp), \
+                    mock.patch.object(bau, "QUELL_PATCHES", ("99-kaputt.patch",)), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    bau.quelle_vorbereiten(os.path.join(tmp, "q"))
+
+    def test_packen_baut_aus_der_gepatchten_kopie(self):
+        with mock.patch.object(bau, "strukturen_pruefen", return_value=[]), \
+                mock.patch.object(bau, "quelle_vorbereiten", return_value="/k/quelle") as vor, \
+                mock.patch.object(bau, "bauen") as bauen, \
+                mock.patch.object(bau, "packen", return_value=("a.zip", "r.whl")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            bau.main(["--packen", "--variante", "win-cpu", "--bau", "/b", "--aus", "/d"])
+        vor.assert_called_once_with("/b-quelle")
+        self.assertEqual(bauen.call_args[0][:2], ("/k/quelle", "/b"))
+
+
+def _summe(pfad):
+    with open(pfad, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
 
 
 class TestBauen(unittest.TestCase):
@@ -669,12 +845,16 @@ class TestEigenerLauf(_Stand):
         self.assertEqual(rc, 1)
         self.assertEqual(schritte, [])
         with mock.patch.object(bau, "strukturen_pruefen", return_value=[]), \
+                mock.patch.object(bau, "quelle_vorbereiten",
+                                  side_effect=lambda z: schritte.append("patchen") or z), \
+                mock.patch.object(bau, "bauordner_abgleichen",
+                                  side_effect=lambda b: schritte.append("abgleichen")), \
                 mock.patch.object(bau, "bauen", side_effect=lambda *a: schritte.append("bauen")), \
                 mock.patch.object(bau, "packen",
                                   side_effect=lambda *a: schritte.append("packen") or ("a", "r")):
             rc = bau.main(["--packen", "--variante", "win-cpu", "--bau", self.tmp, "--aus", "d"])
         self.assertEqual(rc, 0)
-        self.assertEqual(schritte, ["bauen", "packen"])
+        self.assertEqual(schritte, ["patchen", "abgleichen", "bauen", "packen"])
 
     def test_packen_braucht_variante_bau_und_aus(self):
         for fehlt in (["--bau", "b", "--aus", "d"], ["--variante", "win-cpu", "--aus", "d"],

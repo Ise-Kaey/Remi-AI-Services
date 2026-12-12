@@ -7,7 +7,7 @@ Abhaengigkeiten) installiert ist -- nicht im Prozess des Bauskripts:
     python -I rauchtest.py --modell Ternary-Bonsai-2-4B-PQ2_0.gguf
     python -I rauchtest.py --nur-laden
 
-Zwei Stufen:
+Drei Stufen:
 
   1. Selbsttest: die Vorgabewerte der Bibliothek ueber die Bindung
      zuruecklesen (llama_context_default_params, llama_model_default_params).
@@ -15,6 +15,9 @@ Zwei Stufen:
   2. Rauchtest: eine feste Frage, gierig beantwortet. "Laden ist nicht
      rechnen": ein falsch rechnender Typ (PQ2_0) laedt, liefert aber
      Wortsalat.
+  3. Parameter aus Bau 2: Llama kennt sie (parameter_funde, schon im
+     Selbsttest), geladen mit n_cpu_moe und tensor_overrides, danach
+     special_ausgeben (sonderzeichen_funde).
 
 Ausgabe: EINE JSON-Zeile {"version", "system_info", "vorgaben", "antwort",
 "richtig", "tokens_je_s"}. Rueckgabe 0 nur, wenn alles stimmt.
@@ -138,6 +141,38 @@ def gpu_funde(liste, gpu_schichten: int) -> list:
     return []
 
 
+#: Die Parameter aus Bau 2 an Llama(...).
+PARAMETER_BAU2 = ("n_cpu_moe", "tensor_overrides", "lazy_mode", "moe_cache_mib",
+                  "ple_path", "special_ausgeben")
+
+
+def parameter_funde(llama_klasse) -> list:
+    """Llama.__init__ schluckt Unbekanntes ueber **kwargs: ohne diese
+    Pruefung liefe ein Rad ohne die Parameter (oder mit vertipptem Namen)
+    still ohne sie."""
+    import inspect
+
+    bekannt = inspect.signature(llama_klasse.__init__).parameters
+    fehlt = [n for n in PARAMETER_BAU2 if n not in bekannt]
+    return ["Llama kennt nicht: %s" % ", ".join(fehlt)] if fehlt else []
+
+
+def sonderzeichen_funde(llm) -> list:
+    """special_ausgeben (ab Bau 2): das Ende-Token steht nur im Text, wenn
+    eingeschaltet -- sonst fiele Qwen4s </think> still weg. Ein Rad ohne den
+    Parameter (Bau 1) faellt hier auf."""
+    eog = llm.token_eos()
+    aus = llm.detokenize([eog])
+    llm.special_ausgeben = True
+    try:
+        an = llm.detokenize([eog])
+    finally:
+        llm.special_ausgeben = False
+    if aus or not an:
+        return ["special_ausgeben wirkt nicht (aus=%r, an=%r)" % (aus, an)]
+    return []
+
+
 def antworten(llm, frage: str, max_tokens: int):
     """(Text, erzeugte Tokens) -- gierig.
 
@@ -182,6 +217,7 @@ def main(argv=None) -> int:
     funde = vorgaben_abweichungen(llama_cpp.llama_context_default_params(),
                                   llama_cpp.llama_model_default_params())
     ergebnis["vorgaben"] = funde or "ok"
+    funde += parameter_funde(llama_cpp.Llama)
     liste = geraete()
     ergebnis["geraete"] = [n for n, _t in liste]
     funde += gpu_funde(liste, a.gpu_schichten)
@@ -192,13 +228,21 @@ def main(argv=None) -> int:
         print(json.dumps(ergebnis, ensure_ascii=False))
         return 0 if not funde else 1
 
+    # n_cpu_moe und tensor_overrides (ab Bau 2) belegen das Override-Feld der
+    # Modellparameter; ein falsch gebautes Feld liesse das Laden scheitern.
+    # Beim dichten Rauchmodell passt das MoE-Muster nichts, output_norm ist
+    # winzig -- die Antwort bleibt dieselbe.
     llm = llama_cpp.Llama(model_path=a.modell, n_ctx=512, n_gpu_layers=a.gpu_schichten,
-                          seed=0, verbose=False)
+                          seed=0, verbose=False, n_cpu_moe=1,
+                          tensor_overrides=[(r"output_norm", "CPU")])
     anfang = time.perf_counter()
     text, tokens = antworten(llm, FRAGE, a.max_tokens)
     dauer = time.perf_counter() - anfang
-    ergebnis.update(antwort=text, richtig=antwort_richtig(text),
+    funde = sonderzeichen_funde(llm)
+    ergebnis.update(antwort=text, richtig=antwort_richtig(text) and not funde,
                     tokens_je_s=round(tokens / dauer, 1) if dauer > 0 else 0.0)
+    if funde:
+        ergebnis["funde"] = funde
     print(json.dumps(ergebnis, ensure_ascii=False))
     return 0 if ergebnis["richtig"] else 1
 

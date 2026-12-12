@@ -1,0 +1,605 @@
+--ple / --shard: weitere GGUF-Teile von beliebigem Ort laden, darunter eine
+reine PLE-Tabelle (per_layer_token_embd) statt des nummerierten Teils 2.
+
+Upstream: ggml-org/llama.cpp@5f490d7 (#31185, 09.11.2026)
+"feat: external PLE file loading"
+
+Uebernommen:
+  src/llama-model-loader.cpp, common/arg.cpp, tools/fit-params,
+  tools/llama-bench, tools/server/server-models.cpp   unveraendert.
+  common/common.h, common/common.cpp, common/fit.h, common/fit.cpp,
+  common/speculative.cpp                               an PrismMLs Stand
+      angepasst, gleicher Sinn: ein Modell ist eine Pfadliste
+      (common_params_model::get_paths), geladen ueber common_model_load,
+      ab zwei Pfaden mit llama_model_load_from_splits; --fit misst mit
+      allen Teilen. PrismML hat kein common_fit_measure/
+      common_measure_memory -- dort gibt es nichts umzustellen.
+
+Wirkung fuer Qwen4 (DASLab GSQ-RCO): die n-gram-Datei ist eine reine
+PLE-Datei (1 Tensor, split 1/2). Mit --ple <pfad> darf der nummerierte
+Teil 2 fehlen (911 + 1 = 912 Tensoren); kein Hardlink, eine Datei fuer
+mehrere Quants.
+
+Weggelassen: Konverter (conversion/, convert_hf_to_gguf.py), gguf-py,
+docs/, tests/test-arg-parser.cpp.
+
+diff --git a/common/arg.cpp b/common/arg.cpp
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -3087,6 +3087,16 @@
+         }
+     ).set_examples({LLAMA_EXAMPLE_COMMON, LLAMA_EXAMPLE_EXPORT_LORA, LLAMA_EXAMPLE_DOWNLOAD, LLAMA_EXAMPLE_TOKENIZE}).set_env("LLAMA_ARG_MODEL"));
+     add_opt(common_arg(
++        {"--ple", "--shard"}, "FNAME,...",
++        "extra GGUF shards for the model, comma separated; may be given more than once\n"
++        "paths may live anywhere, including on different drives; --ple is an alias for --shard",
++        [](common_params & params, const std::string & value) {
++            for (const auto & item : parse_csv_row(value)) {
++                params.model.shards.push_back(item);
++            }
++        }
++    ).set_examples({LLAMA_EXAMPLE_COMMON}).set_env("LLAMA_ARG_SHARD"));
++    add_opt(common_arg(
+         {"-mu", "--model-url"}, "MODEL_URL",
+         "model download url (default: unused)",
+         [](common_params & params, const std::string & value) {
+diff --git a/common/common.cpp b/common/common.cpp
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -1274,13 +1274,13 @@
+             cparams_dft.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
+         }
+         const common_fit_extra_model extra = {
+-            /*.path_model   =*/ params_dft.model.path.c_str(),
++            /*.paths_model  =*/ params_dft.model.get_paths(),
+             /*.mparams      =*/ &mparams_dft,
+             /*.cparams      =*/ &cparams_dft,
+             /*.shares_model =*/ !has_draft, // an MTP context runs on the weights of the main model
+         };
+ 
+-        common_fit_params(params.model.path.c_str(), &mparams, &cparams,
++        common_fit_params(params.model.get_paths(), &mparams, &cparams,
+             params.tensor_split,
+             params.tensor_buft_overrides.data(),
+             params.fit_params_target.data(),
+@@ -1289,7 +1289,7 @@
+             params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
+     }
+ 
+-    llama_model * model = llama_model_load_from_file(params.model.path.c_str(), mparams);
++    llama_model * model = common_model_load(params.model.get_paths(), mparams);
+     if (model == NULL) {
+         return;
+     }
+@@ -1747,6 +1747,19 @@
+     mparams.load_mtp                    = params.load_mtp || std::find(params.speculative.types.begin(), params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
+ 
+     return mparams;
++}
++
++struct llama_model * common_model_load(const std::vector<std::string> & paths, const struct llama_model_params & mparams) {
++    if (paths.size() == 1) {
++        return llama_model_load_from_file(paths[0].c_str(), mparams);
++    }
++
++    std::vector<const char *> c_paths;
++    c_paths.reserve(paths.size());
++    for (const auto & path : paths) {
++        c_paths.push_back(path.c_str());
++    }
++    return llama_model_load_from_splits(c_paths.data(), c_paths.size(), mparams);
+ }
+ 
+ struct llama_context_params common_context_params_to_llama(const common_params & params) {
+diff --git a/common/common.h b/common/common.h
+--- a/common/common.h
++++ b/common/common.h
+@@ -312,6 +312,18 @@
+     std::string hf_file     = ""; // HF file
+     std::string docker_repo = ""; // Docker repo
+ 
++    std::vector<std::string> shards;
++
++    std::vector<std::string> get_paths() const {
++        std::vector<std::string> paths = { path };
++        for (const auto & shard : shards) {
++            if (std::find(paths.begin(), paths.end(), shard) == paths.end()) {
++                paths.push_back(shard);
++            }
++        }
++        return paths;
++    }
++
+     std::string get_name() const {
+         if (!hf_repo.empty()) {
+             return hf_repo;
+@@ -1044,6 +1056,8 @@
+ struct llama_model_params   common_model_params_to_llama  (      common_params & params);
+ struct llama_context_params common_context_params_to_llama(const common_params & params);
+ 
++struct llama_model * common_model_load(const std::vector<std::string> & paths, const struct llama_model_params & mparams);
++
+ // clear LoRA adapters from context, then apply new list of adapters
+ void common_set_adapter_lora(struct llama_context * ctx, std::vector<common_adapter_lora_info> & lora);
+ 
+diff --git a/common/fit.cpp b/common/fit.cpp
+--- a/common/fit.cpp
++++ b/common/fit.cpp
+@@ -1,5 +1,6 @@
+ #include "fit.h"
+ 
++#include "common.h"
+ #include "json.h"
+ #include "log.h"
+ 
+@@ -28,7 +29,7 @@
+ };
+ 
+ static std::vector<llama_device_memory_data> common_get_device_memory_data_impl(
+-        const char * path_model,
++        const std::vector<std::string> & paths_model,
+         const llama_model_params * mparams,
+         const llama_context_params * cparams,
+         std::vector<ggml_backend_dev_t> & devs,
+@@ -57,7 +58,7 @@
+     mparams_copy.no_alloc  = true;
+     mparams_copy.load_mode = LLAMA_LOAD_MODE_NONE;
+ 
+-    llama_model * model = llama_model_load_from_file(path_model, mparams_copy);
++    llama_model * model = common_model_load(paths_model, mparams_copy);
+     if (model == nullptr) {
+         llama_log_set(ud.original_logger.callback, ud.original_logger.user_data);
+         throw std::runtime_error("failed to load model");
+@@ -154,7 +155,7 @@
+ }
+ 
+ common_device_memory_data_vec common_get_device_memory_data(
+-        const char * path_model,
++        const std::vector<std::string> & paths_model,
+         const llama_model_params * mparams,
+         const llama_context_params * cparams,
+         std::vector<ggml_backend_dev_t> & devs,
+@@ -163,7 +164,7 @@
+         uint32_t & hp_n_expert,
+         ggml_log_level log_level) {
+     std::vector<llama_device_memory_data> impl = common_get_device_memory_data_impl(
+-            path_model, mparams, cparams, devs, hp_ngl, hp_n_ctx_train, hp_n_expert, log_level);
++            paths_model, mparams, cparams, devs, hp_ngl, hp_n_ctx_train, hp_n_expert, log_level);
+ 
+     common_device_memory_data_vec ret(impl.size());
+     for (size_t i = 0; i < impl.size(); i++) {
+@@ -177,7 +178,7 @@
+ }
+ 
+ static void common_params_fit_impl(
+-        const char * path_model, struct llama_model_params * mparams, struct llama_context_params * cparams,
++        const std::vector<std::string> & paths_model, struct llama_model_params * mparams, struct llama_context_params * cparams,
+         float * tensor_split, struct llama_model_tensor_buft_override * tensor_buft_overrides,
+         size_t * margins_s, uint32_t n_ctx_min, const common_fit_extra_model * extra, enum ggml_log_level log_level) {
+     if (mparams->split_mode == LLAMA_SPLIT_MODE_TENSOR) {
+@@ -221,7 +222,7 @@
+             dmds_t measured;
+             try {
+                 measured = common_get_device_memory_data_impl(
+-                    extra->path_model, extra->mparams, extra->cparams, devs_extra, ngl_extra, nct_extra, nex_extra, log_level);
++                    extra->paths_model, extra->mparams, extra->cparams, devs_extra, ngl_extra, nct_extra, nex_extra, log_level);
+             } catch (const std::runtime_error & e) {
+                 // the extra model is optional, fit the main model alone rather than giving up
+                 LOG_WRN("%s: failed to measure the memory of the extra model, fitting without it: %s\n", __func__, e.what());
+@@ -261,7 +262,7 @@
+     // step 1: get data for default parameters and check whether any changes are necessary in the first place
+ 
+     LOG_TRC("%s: getting device memory data for initial parameters:\n", __func__);
+-    dmds_t dmds_full = common_get_device_memory_data_impl(path_model, mparams, cparams, devs, hp_ngl, hp_nct, hp_nex, log_level);
++    dmds_t dmds_full = common_get_device_memory_data_impl(paths_model, mparams, cparams, devs, hp_ngl, hp_nct, hp_nex, log_level);
+ 
+     // saturate instead of overflowing, this also preserves the UINT32_MAX sentinel of n_ctx_min:
+     const uint32_t n_ctx_max       = (uint32_t) std::min<uint64_t>(uint64_t(hp_nct)    * n_streams, UINT32_MAX);
+@@ -273,7 +274,7 @@
+         if (n_streams > 1) {
+             LOG_TRC("%s: context size unset and KV cache not unified -> using %" PRIu32 " for %" PRIu32 " sequences:\n",
+                 __func__, n_ctx_max, n_streams);
+-            dmds_full = common_get_device_memory_data_impl(path_model, mparams, cparams, devs, hp_ngl, hp_nct, hp_nex, log_level);
++            dmds_full = common_get_device_memory_data_impl(paths_model, mparams, cparams, devs, hp_ngl, hp_nct, hp_nex, log_level);
+         }
+     }
+     add_extra_memory(dmds_full);
+@@ -412,7 +413,7 @@
+ 
+                     int64_t sum_projected_used_min_ctx = 0;
+                     cparams->n_ctx = n_ctx_min_total;
+-                    dmds_t dmds_min_ctx = common_get_device_memory_data_impl(path_model, mparams, cparams, devs, hp_ngl, hp_nct, hp_nex, log_level);
++                    dmds_t dmds_min_ctx = common_get_device_memory_data_impl(paths_model, mparams, cparams, devs, hp_ngl, hp_nct, hp_nex, log_level);
+                     add_extra_memory(dmds_min_ctx);
+                     if (nd == 0) {
+                         sum_projected_used_min_ctx = dmds_min_ctx.back().mb.total();
+@@ -594,7 +595,7 @@
+         set_ngl_tensor_split_tbo(ngl_per_device, overflow_bufts, mparams_copy);
+ 
+         dmds_t dmd_nl = common_get_device_memory_data_impl(
+-            path_model, &mparams_copy, cparams, devs, hp_ngl, hp_nct, hp_nex, log_level);
++            paths_model, &mparams_copy, cparams, devs, hp_ngl, hp_nct, hp_nex, log_level);
+         add_extra_memory(dmd_nl);
+ 
+         LOG_TRC("%s: memory for test allocation by device:\n", func_name);
+@@ -623,7 +624,7 @@
+ 
+         LOG_TRC("%s: getting device memory data with all MoE tensors moved to system memory:\n", __func__);
+         dmds_t dmds_cpu_moe = common_get_device_memory_data_impl(
+-            path_model, mparams, cparams, devs, hp_ngl, hp_nct, hp_nex, log_level);
++            paths_model, mparams, cparams, devs, hp_ngl, hp_nct, hp_nex, log_level);
+         add_extra_memory(dmds_cpu_moe);
+ 
+         for (size_t id = 0; id < nd; id++) {
+@@ -877,7 +878,7 @@
+ }
+ 
+ enum common_params_fit_status common_fit_params(
+-        const char * path_model,
++        const std::vector<std::string> & paths_model,
+         llama_model_params * mparams,
+         llama_context_params * cparams,
+         float * tensor_split,
+@@ -889,7 +890,7 @@
+     const int64_t t0_us = llama_time_us();
+     common_params_fit_status status = COMMON_PARAMS_FIT_STATUS_SUCCESS;
+     try {
+-        common_params_fit_impl(path_model, mparams, cparams, tensor_split, tensor_buft_overrides, margins, n_ctx_min, extra, log_level);
++        common_params_fit_impl(paths_model, mparams, cparams, tensor_split, tensor_buft_overrides, margins, n_ctx_min, extra, log_level);
+         LOG_TRC("%s: successfully fit params to free device memory\n", __func__);
+     } catch (const common_params_fit_exception & e) {
+         LOG_WRN("%s: failed to fit params to free device memory: %s\n", __func__, e.what());
+@@ -1086,7 +1087,7 @@
+ }
+ 
+ void common_fit_print(
+-        const char * path_model,
++        const std::vector<std::string> & paths_model,
+         llama_model_params * mparams,
+         llama_context_params * cparams) {
+     std::vector<ggml_backend_dev_t> devs;
+@@ -1094,7 +1095,7 @@
+     uint32_t hp_nct = 0; // hparams.n_ctx_train
+     uint32_t hp_nex = 0; // hparams.n_expert
+ 
+-    auto dmd = common_get_device_memory_data_impl(path_model, mparams, cparams, devs, hp_ngl, hp_nct, hp_nex, GGML_LOG_LEVEL_ERROR);
++    auto dmd = common_get_device_memory_data_impl(paths_model, mparams, cparams, devs, hp_ngl, hp_nct, hp_nex, GGML_LOG_LEVEL_ERROR);
+     GGML_ASSERT(dmd.size() == devs.size() + 1);
+ 
+     for (size_t id = 0; id < devs.size(); id++) {
+diff --git a/common/fit.h b/common/fit.h
+--- a/common/fit.h
++++ b/common/fit.h
+@@ -3,6 +3,7 @@
+ #include "ggml.h"
+ #include "llama.h"
+ 
++#include <string>
+ #include <vector>
+ 
+ enum common_params_fit_status {
+@@ -15,7 +16,7 @@
+ //   - its context follows the context of the main model, so its memory is measured again whenever that context changes
+ //   - shares_model tells the fit that the weights are already counted in the main model, as for an MTP context
+ struct common_fit_extra_model {
+-    const char * path_model;
++    std::vector<std::string> paths_model;
+     llama_model_params * mparams;
+     llama_context_params * cparams;
+     bool shares_model;
+@@ -27,7 +28,7 @@
+ //   - only parameters that have the same value as in llama_default_model_params are modified
+ //     with the exception of the context size which is modified if and only if equal to 0
+ common_params_fit_status common_fit_params(
+-                         const char * path_model,
++     const std::vector<std::string> & paths_model,
+                  llama_model_params * mparams,
+                llama_context_params * cparams,
+                               float * tensor_split,          // writable buffer for tensor split, needs at least llama_max_devices elements
+@@ -39,7 +40,7 @@
+ 
+ // print estimated memory to stdout
+ void common_fit_print(
+-                         const char * path_model,
++     const std::vector<std::string> & paths_model,
+                  llama_model_params * mparams,
+                llama_context_params * cparams);
+ 
+@@ -57,7 +58,7 @@
+ 
+ // Load a model + context with no_alloc and return the per-device memory breakdown.
+ common_device_memory_data_vec common_get_device_memory_data(
+-                         const char * path_model,
++     const std::vector<std::string> & paths_model,
+            const llama_model_params * mparams,
+          const llama_context_params * cparams,
+     std::vector<ggml_backend_dev_t> & devs,
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -4256,7 +4256,7 @@
+         if (shared_head && std::strcmp(shared_head, "1") == 0) {
+             mparams.dspark_head_source = model_tgt;
+         }
+-        llama_model * model_dft = llama_model_load_from_file(model_path.c_str(), mparams);
++        llama_model * model_dft = common_model_load(params.speculative.draft.mparams.get_paths(), mparams);
+         if (model_dft == NULL) {
+             LOG_ERR("%s: failed to load draft model, '%s'\n", __func__, model_path.c_str());
+             return;
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -604,85 +604,167 @@
+             n_bytes    += ggml_nbytes(cur);
+             weights_map.emplace(tensor_name, llama_tensor_weight(files.back().get(), 0, metadata, cur));
+         }
++        auto paths = splits;
+         uint16_t n_split = 0;
++        size_t n_backbone = 1;
++        const std::string kv_split_no = llm_kv(LLM_KV_SPLIT_NO);
+         get_key(llm_kv(LLM_KV_SPLIT_COUNT), n_split, false);
+ 
+-        // Load additional GGML contexts
+         if (n_split > 1) {
+-            // make sure the main file is loaded first
+             uint16_t idx = 0;
+-            const std::string kv_split_no = llm_kv(LLM_KV_SPLIT_NO);
+             get_key(kv_split_no, idx);
+             if (idx != 0) {
+                 throw std::runtime_error(format("illegal split file idx: %d (file: %s), model must be loaded with the first split", idx, fname.c_str()));
+             }
+ 
+-            // generate list of splits if needed
+-            if (splits.empty()) {
+-                splits = llama_get_list_splits(fname, idx, n_split);
+-            }
+-
+-            // in case user give a custom list of splits, check if it matches the expected number
+-            if (n_split != (uint16_t)splits.size()) {
+-                throw std::runtime_error(format("invalid split count, given: %zu splits, but expected %d", splits.size(), n_split));
+-            }
+-
+-            if (trace > 0) {
+-                LLAMA_LOG_INFO("%s: loading additional %d GGUFs\n", __func__, n_split);
+-            }
+-
+-            // load other splits
+-            for (idx = 1; idx < n_split; idx++) {
+-                const char * fname_split = splits[idx].c_str();
+-
+-                struct gguf_init_params split_params = {
+-                    /*.no_alloc = */ true,
+-                    /*.ctx      = */ &ctx,
++            std::vector<char> prefix(llama_path_max(), 0);
++            if (paths.empty() || llama_split_prefix(prefix.data(), prefix.size(), fname.c_str(), idx, n_split)) {
++                auto backbone = llama_get_list_splits(fname, idx, n_split);
++                auto file_name = [](const std::string & path) {
++                    return path.substr(path.find_last_of("/\\") + 1);
+                 };
+-                gguf_context_ptr ctx_gguf { gguf_init_from_file(fname_split, split_params) };
+-                if (!ctx_gguf) {
+-                    throw std::runtime_error(format("%s: failed to load GGUF split from %s", __func__, fname_split));
+-                }
+-
+-                // check idx
+-                {
+-                    const int kid = gguf_find_key(ctx_gguf.get(), kv_split_no.c_str());
+-                    if (kid < 0) {
+-                        throw std::runtime_error(format("missing key %s in GGUF split %s", kv_split_no.c_str(), fname_split));
+-                    }
+-                    int idx_gguf = gguf_get_val_u16(ctx_gguf.get(), kid);
+-                    if (idx_gguf != idx) {
+-                        throw std::runtime_error(format("invalid split file idx: %d (file: %s), expected %d", idx_gguf, fname_split, idx));
++                std::vector<std::string> extras;
++                for (const auto & path : paths) {
++                    auto it = std::find_if(backbone.begin(), backbone.end(), [&](const std::string & b) {
++                        return file_name(b) == file_name(path);
++                    });
++                    if (it != backbone.end()) {
++                        *it = path; // given path wins, splits can be in different dirs
++                    } else {
++                        extras.push_back(path);
+                     }
+                 }
+-
+-                files.emplace_back(new llama_file(fname_split, "rb", use_direct_io));
+-                contexts.emplace_back(ctx);
+-
+-                // Save tensors data offset info of the shard.
+-                for (ggml_tensor * cur = ggml_get_first_tensor(ctx); cur; cur = ggml_get_next_tensor(ctx, cur)) {
+-                    std::string tensor_name = std::string(cur->name);
+-                    // make sure there is no duplicated tensor names
+-                    if (weights_map.find(tensor_name) != weights_map.end()) {
++                paths = std::move(backbone);
++                paths.insert(paths.end(), extras.begin(), extras.end());
++            } else if (paths.size() != n_split) {
++                throw std::runtime_error(format("invalid split count, given: %zu splits, but expected %d", paths.size(), n_split));
++            }
++            n_backbone = n_split;
++        } else if (paths.empty()) {
++            paths.push_back(fname);
++        }
++
++        if (paths.size() > UINT16_MAX) {
++            throw std::runtime_error("too many model files");
++        }
++        const bool has_extras = paths.size() > n_backbone;
++
++        // special case for PLE-only GGUFs: no need to follow the exact split numbering (allow flexibility)
++        // ref: https://github.com/ggml-org/llama.cpp/pull/31185
++        auto is_ple_only = [](const gguf_context * ctx) {
++            return gguf_get_n_tensors(ctx) == 1 && std::strcmp(gguf_get_tensor_name(ctx, 0), "per_layer_token_embd.weight") == 0;
++        };
++        bool skip_shard_order_validation = false;
++        for (size_t idx = n_backbone; idx < paths.size(); idx++) {
++            struct gguf_init_params probe_params = {
++                /*.no_alloc = */ true,
++                /*.ctx      = */ nullptr,
++            };
++            gguf_context_ptr probe { gguf_init_from_file(paths[idx].c_str(), probe_params) };
++            skip_shard_order_validation |= probe && is_ple_only(probe.get());
++        }
++
++        size_t n_skipped = 0;
++        size_t n_backbone_files = 1;
++        int n_backbone_tensors = gguf_get_n_tensors(metadata);
++        for (size_t idx = 1; idx < paths.size(); idx++) {
++            const char * fname_split = paths[idx].c_str();
++            if (skip_shard_order_validation && idx < n_backbone) {
++                FILE * f = ggml_fopen(fname_split, "rb");
++                if (f == nullptr) {
++                    LLAMA_LOG_INFO("%s: GGUF split %s not found, assuming it only holds the per-layer embedding table\n", __func__, fname_split);
++                    n_skipped++;
++                    continue;
++                }
++                fclose(f);
++            }
++            ctx = nullptr; // still owned by contexts, not set by gguf on failure
++            struct gguf_init_params split_params = {
++                /*.no_alloc = */ true,
++                /*.ctx      = */ &ctx,
++            };
++            gguf_context_ptr ctx_gguf { gguf_init_from_file(fname_split, split_params) };
++            ggml_context_ptr ctx_ptr(ctx);
++            if (!ctx_gguf) {
++                throw std::runtime_error(format("%s: failed to load GGUF split from %s", __func__, fname_split));
++            }
++
++            bool allow_override_tensor = false;
++            if (idx < n_backbone) {
++                const int kid = gguf_find_key(ctx_gguf.get(), kv_split_no.c_str());
++                if (kid < 0) {
++                    throw std::runtime_error(format("missing key %s in GGUF split %s", kv_split_no.c_str(), fname_split));
++                }
++                if (gguf_get_kv_type(ctx_gguf.get(), kid) != GGUF_TYPE_UINT16) {
++                    throw std::runtime_error(format("invalid type for %s in GGUF split %s", kv_split_no.c_str(), fname_split));
++                }
++                const uint16_t idx_gguf = gguf_get_val_u16(ctx_gguf.get(), kid);
++                if (idx_gguf != idx) {
++                    throw std::runtime_error(format("invalid split file idx: %d (file: %s), expected %zu", idx_gguf, fname_split, idx));
++                }
++                if (skip_shard_order_validation && is_ple_only(ctx_gguf.get())) {
++                    LLAMA_LOG_INFO("%s: skipping GGUF split %s, per-layer embedding table given separately\n", __func__, fname_split);
++                    n_skipped++;
++                    continue;
++                }
++                n_backbone_tensors += gguf_get_n_tensors(ctx_gguf.get());
++            } else {
++                // an external PLE table replaces the one in the model, if any
++                allow_override_tensor = is_ple_only(ctx_gguf.get());
++                const bool numbered = gguf_find_key(ctx_gguf.get(), kv_split_no.c_str()) >= 0 ||
++                    gguf_find_key(ctx_gguf.get(), llm_kv(LLM_KV_SPLIT_COUNT).c_str()) >= 0 ||
++                    gguf_find_key(ctx_gguf.get(), llm_kv(LLM_KV_SPLIT_TENSORS_COUNT).c_str()) >= 0;
++                LLAMA_LOG_INFO("%s: appended extra GGUF shard %s%s\n", __func__, fname_split,
++                    numbered ? " (declared split numbering ignored)" : "");
++            }
++
++            files.emplace_back(new llama_file(fname_split, "rb", use_direct_io));
++            contexts.emplace_back(std::move(ctx_ptr));
++            if (idx < n_backbone) {
++                n_backbone_files = files.size();
++            }
++
++            // skipped splits are not in files, so idx != file index
++            const uint16_t file_idx = files.size() - 1;
++            for (ggml_tensor * cur = ggml_get_first_tensor(ctx); cur; cur = ggml_get_next_tensor(ctx, cur)) {
++                const std::string tensor_name = cur->name;
++                auto it = weights_map.find(tensor_name);
++                if (it != weights_map.end()) {
++                    // only override tensors of the model, not of another extra shard
++                    if (!allow_override_tensor || it->second.idx >= n_backbone_files) {
+                         throw std::runtime_error(format("invalid model: tensor '%s' is duplicated", ggml_get_name(cur)));
+                     }
+-                    n_elements += ggml_nelements(cur);
+-                    n_bytes    += ggml_nbytes(cur);
+-                    weights_map.emplace(tensor_name, llama_tensor_weight(files.back().get(), idx, ctx_gguf.get(), cur));
++                    LLAMA_LOG_INFO("%s: tensor '%s' overridden by %s\n", __func__, tensor_name.c_str(), fname_split);
++                    n_elements -= ggml_nelements(it->second.tensor);
++                    n_bytes    -= ggml_nbytes(it->second.tensor);
++                    weights_map.erase(it);
+                 }
+-            }
+-
+-            get_key(llm_kv(LLM_KV_SPLIT_TENSORS_COUNT), n_tensors);
+-
+-            // sanity check
+-            {
+-                const int n_tensors_loaded = (int) weights_map.size();
+-                if (n_tensors != n_tensors_loaded) {
+-                    throw std::runtime_error(format("corrupted model: %d tensors expected but %d found", n_tensors, n_tensors_loaded));
++                n_elements += ggml_nelements(cur);
++                n_bytes    += ggml_nbytes(cur);
++                weights_map.emplace(tensor_name, llama_tensor_weight(files.back().get(), file_idx, ctx_gguf.get(), cur));
++            }
++        }
++
++        if (n_skipped > 0) {
++            // the external table can only replace one tensor of the numbered set
++            int declared_tensors = 0;
++            get_key(llm_kv(LLM_KV_SPLIT_TENSORS_COUNT), declared_tensors);
++            if (n_skipped != 1 || n_backbone_tensors + 1 != declared_tensors) {
++                throw std::runtime_error(format("incomplete model: %zu split(s) skipped, %d of %d tensors found in the split files", n_skipped, n_backbone_tensors, declared_tensors));
++            }
++        }
++        if (n_split > 1 || has_extras) {
++            int declared_tensors = gguf_get_n_tensors(metadata);
++            get_key(llm_kv(LLM_KV_SPLIT_TENSORS_COUNT), declared_tensors, n_split > 1 && !has_extras);
++            if (declared_tensors != (int) weights_map.size()) {
++                if (n_split > 1 && !has_extras) {
++                    throw std::runtime_error(format("corrupted model: %d tensors expected but %zu found", declared_tensors, weights_map.size()));
+                 }
+-            }
+-
+-            LLAMA_LOG_INFO("%s: additional %d GGUFs metadata loaded.\n",  __func__, n_split - 1);
++                LLAMA_LOG_INFO("%s: using %zu registered tensors instead of %d declared tensors\n", __func__, weights_map.size(), declared_tensors);
++            }
++        }
++        if (files.size() > 1) {
++            LLAMA_LOG_INFO("%s: additional %zu GGUFs metadata loaded.\n", __func__, files.size() - 1);
+         }
+     } else if (file != nullptr) {
+         struct ggml_context * ctx = NULL;
+diff --git a/tools/fit-params/fit-params.cpp b/tools/fit-params/fit-params.cpp
+--- a/tools/fit-params/fit-params.cpp
++++ b/tools/fit-params/fit-params.cpp
+@@ -31,7 +31,7 @@
+     auto cparams = common_context_params_to_llama(params);
+ 
+     if (!params.fit_params_print) {
+-        const common_params_fit_status status = common_fit_params(params.model.path.c_str(), &mparams, &cparams,
++        const common_params_fit_status status = common_fit_params(params.model.get_paths(), &mparams, &cparams,
+                 params.tensor_split, params.tensor_buft_overrides.data(), params.fit_params_target.data(), params.fit_params_min_ctx,
+                 nullptr,
+                 params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
+@@ -71,7 +71,7 @@
+         LOG_INF("%s: printing estimated memory in MiB to stdout (device, model, context, compute) ...\n", __func__);
+         common_log_flush(common_log_main());
+ 
+-        common_fit_print(params.model.path.c_str(), &mparams, &cparams);
++        common_fit_print(params.model.get_paths(), &mparams, &cparams);
+     }
+ 
+     return 0;
+diff --git a/tools/llama-bench/llama-bench.cpp b/tools/llama-bench/llama-bench.cpp
+--- a/tools/llama-bench/llama-bench.cpp
++++ b/tools/llama-bench/llama-bench.cpp
+@@ -2355,7 +2355,7 @@
+             uint32_t n_ctx_needed = std::max<uint32_t>(inst.n_prompt + inst.n_gen + inst.n_depth, inst.fit_min_ctx);
+             cparams.n_ctx = std::max(cparams.n_ctx, n_ctx_needed);
+ 
+-            common_fit_params(inst.model.c_str(), &mparams, &cparams,
++            common_fit_params({ inst.model }, &mparams, &cparams,
+                 fit_tensor_split.data(),
+                 fit_overrides.data(),
+                 margins.data(),
+diff --git a/tools/server/server-models.cpp b/tools/server/server-models.cpp
+--- a/tools/server/server-models.cpp
++++ b/tools/server/server-models.cpp
+@@ -436,6 +436,7 @@
+     preset.unset_option("LLAMA_ARG_CONNECT_CODE");
+     if (unset_model_args) {
+         preset.unset_option("LLAMA_ARG_MODEL");
++        preset.unset_option("LLAMA_ARG_SHARD");
+         preset.unset_option("LLAMA_ARG_MMPROJ");
+         preset.unset_option("LLAMA_ARG_ALIAS");
+         preset.unset_option("LLAMA_ARG_HF_REPO");
