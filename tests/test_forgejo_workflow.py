@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-from tests import WURZEL
+from tests import WURZEL, pgbau
 
 DATEI = os.path.join(WURZEL, ".github", "workflows", "forgejo.yml")
 QWENTTS = os.path.join(WURZEL, ".github", "workflows", "qwentts.yml")
@@ -106,6 +106,17 @@ class TestForgejoWorkflow(unittest.TestCase):
         regel = re.compile(muster.group(1).strip("'\""))
         for system in bau.SYSTEME:
             self.assertRegex(bau.tag(system), regel)
+
+    def test_postgresql_tag_wird_nachgetragen(self):
+        # Hier steht die Versionsnummer statt des Commits.
+        muster = re.search(r"\[\[ \"\$tag\" =~ (\S+) \]\]", _laeufe(self.wf))
+        assert muster is not None
+        regel = re.compile(muster.group(1).strip("'\""))
+        for system in pgbau.SYSTEME:
+            self.assertRegex(pgbau.tag(system), regel)
+        for schlecht in ("postgresql-18.7", "postgresql-18-windows", "v1.2",
+                         "postgresql-18.7-b1-windows; rm -rf /"):
+            self.assertIsNone(regel.search(schlecht), schlecht)
 
     def test_ein_fehler_haelt_die_anderen_tags_nicht_auf(self):
         # Jeder Tag wird versucht; der Lauf wird erst am Ende rot.

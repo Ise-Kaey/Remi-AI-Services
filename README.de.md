@@ -19,6 +19,7 @@ PrismMLs `llama.h` passt; der C++-Quellcode bleibt unverändert.
 |---|---|---|---|---|
 | [qwentts](qwentts/README.de.md) | `tts-server` und `qwen-tts`: Qwen3-TTS lokal, mit OpenAI-kompatibler HTTP-Schnittstelle, Stimmklon und Stimmentwurf | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
 | [llamacpp](llamacpp/README.de.md) | llama-cpp-python-Rad mit PrismMLs llama.cpp (Bonsai-Typen PQ2_0 u. a.) und `llama-server` aus demselben Bau | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-ba8becb-b2-windows`, `-linux`, `-macos` |
+| [postgresql](postgresql/README.de.md) | PostgreSQL, nur der Kern: auspacken und starten, ohne Installer und ohne Systemdienst | [postgresql.org](https://www.postgresql.org) | [`postgresql/quelle/`](postgresql/quelle) | `postgresql-18.7-b1-windows`, `-linux`, `-macos` |
 
 ### Was die Programme können
 
@@ -60,10 +61,22 @@ Einzelheiten, Messwerte und bekannte Grenzen stehen in [qwentts/README.de.md](qw
 
 Einzelheiten, Messwerte und bekannte Grenzen stehen in [llamacpp/README.de.md](llamacpp/README.de.md).
 
+**postgresql** (PostgreSQL 18.7):
+
+- Der Datenbankserver mit `initdb`, `pg_ctl`, `psql`, `pg_dump` und
+  `pg_restore`. Läuft als gewöhnlicher Nutzer aus jedem Ordner.
+- Ohne ICU, OpenSSL, LLVM und die Erweiterungen aus `contrib`, dadurch klein
+  und ohne fremde Bibliotheken. Gedacht für den eigenen Rechner, Verbindungen
+  sind unverschlüsselt.
+- Pakete: Windows x64, Linux x64 (glibc 2.28), macOS ab 14 auf Apple Silicon.
+
+Einzelheiten und bekannte Grenzen stehen in [postgresql/README.de.md](postgresql/README.de.md).
+
 ## Wie die Releases aufgebaut sind
 
 - **Ein Tag je Dienst, Quellstand und Betriebssystem**:
-  `<dienst>-<commit7>-b<bau>-<windows|linux|macos>`. Jeder Tag enthält alle Varianten
+  `<dienst>-<commit7>-b<bau>-<windows|linux|macos>`. Bei postgresql steht statt
+  des Commits die Version. Jeder Tag enthält alle Varianten
   seines Systems als Anhänge. Dazu kommen eine Datei `<tag>.sha256` (in der
   ersten Zeile die Gesamtsumme, darunter eine Zeile je Archiv und Rad) und neben
   jeder Datei eine `.json`-Beschreibung. Räder liegen neben den Archiven, nicht
@@ -74,7 +87,8 @@ Einzelheiten, Messwerte und bekannte Grenzen stehen in [llamacpp/README.de.md](l
   neuer Quellstand bekommt einen neuen Tag, die alten Tags bleiben. Ein
   besserer Bau desselben Quellstands bekommt die nächste Baunummer (`-b2`,
   `-b3`); die ersten Builds von qwentts tragen keine, llamacpp beginnt bei `-b1`.
-- Jedes Archiv ist flach. Es enthält die Programme, ihre Bibliotheken, die
+- Jedes Archiv ist flach, nur postgresql behält seine Ordner `bin/`, `lib/` und
+  `share/`. Es enthält die Programme, ihre Bibliotheken, die
   Upstream-Lizenzen (`LICENSE-*`), eine `HINWEIS.txt` mit Quelle und Commit und
   `.manifest.json` (Größe und SHA-256 jeder Datei).
 - Releases sind als Vorabversion markiert, nie als „latest“.
@@ -102,6 +116,7 @@ behalten ihre eigenen Lizenzen:
 - **cpp-httplib**: yhirose, MIT · **yyjson**: YaoYuan, MIT
 - **llama.cpp** (Fork [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp)): die ggml-Autoren, MIT
 - **llama-cpp-python**: Andrei Betlen und Mitwirkende, MIT
+- **PostgreSQL**: PostgreSQL Global Development Group, PostgreSQL-Lizenz
 - **Qwen3-TTS**-Modelle und der 12-Hz-Tokenizer: Alibaba Qwen-Team, Apache 2.0.
   GGUF-Umwandlungen: [Serveurperso/Qwen3-TTS-GGUF](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF).
   Die Modelle sind **nicht** in den Paketen enthalten.

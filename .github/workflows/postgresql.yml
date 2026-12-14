@@ -1,0 +1,239 @@
+# PostgreSQL bauen, nur den Kern -- je System ein Release.
+#
+# Gebaut wird das unveraenderte Archiv in postgresql/quelle/; Version, Tags und
+# Archivnamen stehen in postgresql/bau.py. Dieser Workflow ruft nur das
+# Skript -- lokal baut man genauso.
+#
+# NUR VON HAND (Actions -> postgresql -> Run workflow). "system" waehlt, was
+# gebaut wird. Ohne "veroeffentlichen" bleiben die Archive Artefakte des
+# Laufs. Mit ihm bekommt jedes gebaute System sein Release
+# postgresql-<version>-b<bau>-windows|linux|macos -- als Vorabversion, nie "latest".
+#
+# Linux im manylinux_2_28-Container: die glibc des Runners waere zu neu.
+#
+# KEIN ${{ }} IN run-ZEILEN: alles geht ueber env (tests/test_postgresql_workflow.py).
+
+name: postgresql
+
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: Welche Systeme bauen
+        type: choice
+        options: [alle, windows, linux, macos]
+        default: alle
+      veroeffentlichen:
+        description: Je System ein Release postgresql-<version>-b<bau>-<system> anlegen
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: postgresql
+  cancel-in-progress: false
+
+jobs:
+  auswahl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      varianten: ${{ steps.matrix.outputs.varianten }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: postgresql/bau.py
+          sparse-checkout-cone-mode: false
+
+      - id: matrix
+        env:
+          SYSTEM: ${{ inputs.system }}
+        run: |
+          echo "varianten=$(python3 postgresql/bau.py --matrix "$SYSTEM")" >> "$GITHUB_OUTPUT"
+
+  bauen:
+    needs: auswahl
+    name: ${{ matrix.variante }}
+    runs-on: ${{ matrix.system == 'windows' && 'windows-2022' || matrix.system == 'linux' && 'ubuntu-22.04' || 'macos-26' }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.auswahl.outputs.varianten) }}
+    env:
+      VARIANTE: ${{ matrix.variante }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        if: matrix.container == ''
+        with:
+          python-version: "3.12"
+
+      - name: Python, Bison, Flex und Perl im Container
+        if: matrix.container != ''
+        run: |
+          echo "/opt/python/cp312-cp312/bin" >> "$GITHUB_PATH"
+          dnf install -y -q bison flex perl
+
+      - name: Meson und Ninja
+        run: python -m pip install meson==1.12.1 ninja==1.13.2
+
+      # Perl bringt der Runner mit. Entpackt bleibt alles beisammen: win_bison
+      # sucht seine Vorlagen in data/ neben sich.
+      - name: Bison und Flex (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $summe = "d6b348e63ef2a1101298ace92f70db4ce917af9ac85afd4e822bea9aa7f9e18a"
+          $zip = Join-Path $env:RUNNER_TEMP "winflexbison.zip"
+          $ziel = Join-Path $env:RUNNER_TEMP "winflexbison"
+          $curl = Join-Path $env:SystemRoot "System32\curl.exe"
+          & $curl -sSfL --retry 3 --connect-timeout 30 -o $zip "https://github.com/lexxmark/winflexbison/releases/download/v2.5.26/win_flex_bison-2.5.26.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Laden endete mit $LASTEXITCODE" }
+          $ist = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          if ($ist -ne $summe) { throw "Pruefsumme passt nicht: $ist" }
+          Expand-Archive $zip -DestinationPath $ziel
+          $ziel | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      # vcvars64: der Compiler und VCToolsRedistDir, aus dem das Skript
+      # vcruntime140.dll ins Paket legt.
+      - name: Bauen und packen (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat"
+          python postgresql\bau.py --bau "%RUNNER_TEMP%\bau" --variante %VARIANTE% --packen
+
+      - name: Bauen und packen (Linux, Mac)
+        if: runner.os != 'Windows'
+        run: |
+          python postgresql/bau.py --bau "$RUNNER_TEMP/bau" --variante "$VARIANTE" --packen
+
+      # Aus dem AUSGEPACKTEN Archiv, in einem Ordner mit Leerzeichen und
+      # Umlauten: einrichten, schreiben, abstuerzen lassen, nachlesen.
+      - name: Startprobe (Windows, Mac)
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          python postgresql/bau.py --variante "$VARIANTE" --installieren probe
+          python postgresql/probe.py probe
+
+      # Im Container ist alles root, und das verweigert PostgreSQL. Der eigene
+      # Nutzer kommt an den Arbeitsordner nicht sicher heran, an /opt schon.
+      - name: Startprobe (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          useradd probe
+          python postgresql/bau.py --variante "$VARIANTE" --installieren /opt/probe/paket
+          cp postgresql/probe.py /opt/probe/
+          chmod -R a+rX /opt/probe
+          cd /opt/probe
+          runuser -u probe -- "$(command -v python)" /opt/probe/probe.py /opt/probe/paket
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.variante }}
+          path: dist/postgresql-*
+          if-no-files-found: error
+
+  # Erst wenn ALLE gewaehlten Varianten gebaut sind: ein Release, dem eine
+  # Variante seines Systems fehlt, liesse genau diese Installationen scheitern.
+  veroeffentlichen:
+    needs: bauen
+    if: inputs.veroeffentlichen
+    name: Release ${{ matrix.system }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(inputs.system == 'alle' && '["windows","linux","macos"]' || format('["{0}"]', inputs.system)) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SYSTEM: ${{ matrix.system }}
+      ZIEL_COMMIT: ${{ github.sha }}
+      FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
+    steps:
+      # Fuer postgresql/bau.py, werkzeug/forgejo_release.py und git ls-remote.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Tag
+        run: |
+          echo "TAG=$(python3 postgresql/bau.py --tag "$SYSTEM")" >> "$GITHUB_ENV"
+
+      # Die Artefakte heissen wie die Varianten: win-*, linux-*, macos-*.
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: ${{ matrix.system == 'windows' && 'win' || matrix.system }}-*
+          merge-multiple: true
+
+      # EINE Summe ueber alle Archive des Systems: ihr erstes Wort vertritt
+      # den Inhalt des Release -- daran erkennt forgejo_release.py, dass
+      # nichts Neues kam. Darunter die Summe jedes Archivs.
+      - name: Gesamtsumme
+        run: |
+          cd dist
+          # Windows packt nur .zip, der Rest nur .tar.gz: ein leeres Muster
+          # darf nicht als Dateiname bei sha256sum ankommen.
+          shopt -s nullglob
+          archive=(postgresql-*.zip postgresql-*.tar.gz)
+          if [ "${#archive[@]}" -eq 0 ]; then echo "keine Archive fuer $SYSTEM"; exit 1; fi
+          sha256sum "${archive[@]}" | sort -k2 > "$TAG.inhalt"
+          cat "$TAG.inhalt"
+          echo "$(sha256sum "$TAG.inhalt" | cut -d' ' -f1)  $TAG" > "$TAG.sha256"
+          cat "$TAG.inhalt" >> "$TAG.sha256"
+          rm "$TAG.inhalt"
+
+      # EIN STAND, EIN TAG, NIE ERSETZT. Die Builds sind nicht bitgleich; wer
+      # die Pruefsummen festhaelt (Remi AI tut das), scheiterte nach einem
+      # zweiten Lauf an jeder Installation. Eine neue Version heisst neuer
+      # Tag; ein neuer Bau derselben Version: BAU in postgresql/bau.py um
+      # eins hoeher.
+      - name: Release anlegen
+        run: |
+          ls -l dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG gibt es schon -- ein veroeffentlichter Stand wird nicht ersetzt."
+            exit 1
+          fi
+          gh release create "$TAG" dist/* --prerelease --latest=false \
+            --target "$ZIEL_COMMIT" --title "$TAG" \
+            --notes "PostgreSQL, nur der Kern ($SYSTEM), gebaut aus dem unveraenderten Archiv in postgresql/quelle/ dieses Repos. Inhalt, Einrichtung und Grenzen: postgresql/README.md. Lizenz und Quelle in jedem Archiv (LICENSE-PostgreSQL, HINWEIS.txt)."
+
+      # DIE ZWEITE QUELLE: an mit der Repository-Variable FORGEJO_AKTIV = "ja",
+      # Adresse und Token als Secrets; dort muss ein Pull-Spiegel dieses Repos
+      # stehen. Ein Fehler hier haelt das GitHub-Release nicht auf; was
+      # liegen bleibt, traegt forgejo.yml aus dem GitHub-Release nach.
+      - name: Forgejo
+        if: vars.FORGEJO_AKTIV == 'ja'
+        continue-on-error: true
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJO_URL: ${{ secrets.FORGEJO_URL }}
+        run: |
+          if [ -z "$FORGEJO_URL" ]; then echo "Secret FORGEJO_URL fehlt"; exit 1; fi
+          sha=$(git ls-remote origin "refs/tags/$TAG" | cut -f1)
+          if [ -z "$sha" ]; then echo "Tag $TAG fehlt bei GitHub"; exit 1; fi
+          titel=$(gh release view "$TAG" --json name --jq .name)
+          gh release view "$TAG" --json body --jq .body > forgejo_notes.md
+          python3 werkzeug/forgejo_release.py \
+            --api "${FORGEJO_URL%/}/api/v1/repos/$FORGEJO_REPO" \
+            --tag "$TAG" --sha "$sha" --titel "$titel" --notes forgejo_notes.md \
+            --github "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --summe "$TAG.sha256" dist/*

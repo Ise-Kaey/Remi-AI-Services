@@ -20,3 +20,7 @@ def _laden(name: str, *teile: str):
 
 #: qwentts/bau.py -- als Modul, ohne dass qwentts/ ein Paket sein muss.
 bau = _laden("qwentts_bau", "qwentts", "bau.py")
+
+#: postgresql/bau.py und die Startprobe dazu.
+pgbau = _laden("postgresql_bau", "postgresql", "bau.py")
+pgprobe = _laden("postgresql_probe", "postgresql", "probe.py")
