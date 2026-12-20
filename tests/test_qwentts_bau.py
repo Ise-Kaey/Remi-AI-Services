@@ -40,7 +40,7 @@ CPU_VARIANTEN = ("x64", "sse42", "haswell", "alderlake", "skylakex")
 
 
 def _bauordner(wurzel: str, windows: bool, msvc=MSVC, mit_server=True,
-               cpu=CPU_VARIANTEN, gomp=True, mac=False) -> str:
+               cpu=CPU_VARIANTEN, gomp=True, mac=False, vulkan=True) -> str:
     """Ein Bauordner, wie ihn ein Lauf mit GGML_BACKEND_DL und
     GGML_CPU_ALL_VARIANTS hinterlaesst; unter Linux mit libgomp daneben."""
     bau_ordner = os.path.join(wurzel, "bau")
@@ -51,12 +51,14 @@ def _bauordner(wurzel: str, windows: bool, msvc=MSVC, mit_server=True,
     if windows:
         namen = ["ggml.dll", "ggml-base.dll", "ggml-cuda.dll"]
         namen += ["ggml-cpu-%s.dll" % v for v in cpu]
+        namen += ["ggml-vulkan.dll"] if vulkan else []
     elif mac:
         namen = ["libggml.dylib", "libggml-base.dylib", "libggml-cpu.dylib",
                  "libggml-metal.dylib"]
     else:
         namen = ["libggml.so", "libggml-base.so"]
         namen += ["libggml-cpu-%s.so" % v for v in cpu]
+        namen += ["libggml-vulkan.so"] if vulkan else []
         if gomp:
             namen += ["libgomp.so.1", "LICENSE-libgomp"]
     for name in namen:
@@ -96,19 +98,19 @@ class TestVertrag(unittest.TestCase):
         self.assertEqual(bau.GGML_COMMIT, "ef4555b7aede4467a5de803b103615e0a5f30dd8")
 
     def test_paketname_je_variante(self):
-        self.assertEqual(bau.paket_name("win-cpu-x64"), "qwentts-2edb35f-b2-win-cpu-x64.zip")
+        self.assertEqual(bau.paket_name("win-cpu-x64"), "qwentts-2edb35f-b3-win-cpu-x64.zip")
         self.assertEqual(bau.paket_name("win-cuda12-x64"),
-                         "qwentts-2edb35f-b2-win-cuda12-x64.zip")
+                         "qwentts-2edb35f-b3-win-cuda12-x64.zip")
         self.assertEqual(bau.paket_name("linux-cuda12-x64"),
-                         "qwentts-2edb35f-b2-linux-cuda12-x64.tar.gz")
-        self.assertEqual(bau.paket_name("macos-arm64"), "qwentts-2edb35f-b2-macos-arm64.tar.gz")
+                         "qwentts-2edb35f-b3-linux-cuda12-x64.tar.gz")
+        self.assertEqual(bau.paket_name("macos-arm64"), "qwentts-2edb35f-b3-macos-arm64.tar.gz")
 
     def test_tag_je_system(self):
-        self.assertEqual(bau.tag("win-cuda12-x64"), "qwentts-2edb35f-b2-windows")
-        self.assertEqual(bau.tag("win-cpu-x64"), "qwentts-2edb35f-b2-windows")
-        self.assertEqual(bau.tag("linux-cpu-x64"), "qwentts-2edb35f-b2-linux")
-        self.assertEqual(bau.tag("macos-arm64"), "qwentts-2edb35f-b2-macos")
-        self.assertEqual(bau.tag("linux"), "qwentts-2edb35f-b2-linux")
+        self.assertEqual(bau.tag("win-cuda12-x64"), "qwentts-2edb35f-b3-windows")
+        self.assertEqual(bau.tag("win-cpu-x64"), "qwentts-2edb35f-b3-windows")
+        self.assertEqual(bau.tag("linux-cpu-x64"), "qwentts-2edb35f-b3-linux")
+        self.assertEqual(bau.tag("macos-arm64"), "qwentts-2edb35f-b3-macos")
+        self.assertEqual(bau.tag("linux"), "qwentts-2edb35f-b3-linux")
 
     def test_fuenf_varianten(self):
         self.assertEqual(set(bau.VARIANTEN),
@@ -124,8 +126,10 @@ class TestVertrag(unittest.TestCase):
 class TestMatrix(unittest.TestCase):
     def test_ein_system(self):
         self.assertEqual(bau.matrix("windows"),
-                         {"include": [{"variante": "win-cuda12-x64", "system": "windows"},
-                                      {"variante": "win-cpu-x64", "system": "windows"}]})
+                         {"include": [{"variante": "win-cuda12-x64", "system": "windows",
+                                       "vulkan": False},
+                                      {"variante": "win-cpu-x64", "system": "windows",
+                                       "vulkan": True}]})
         self.assertEqual([m["variante"] for m in bau.matrix("macos")["include"]],
                          ["macos-arm64"])
 
@@ -175,6 +179,15 @@ class TestCmake(unittest.TestCase):
     def test_cpu_varianten_ohne_cuda(self):
         for variante in ("win-cpu-x64", "linux-cpu-x64"):
             self.assertFalse([a for a in bau.cmake_argumente(variante) if "GGML_CUDA" in a],
+                             variante)
+
+    def test_cpu_varianten_bringen_vulkan_mit(self):
+        # b3 (20.12.2026): wie VULKAN_IN_CPU im llama-Bau -- eine AMD- oder
+        # Intel-Grafik rechnet, ohne Treiber laedt das Backend nicht.
+        for variante in ("win-cpu-x64", "linux-cpu-x64"):
+            self.assertIn("-DGGML_VULKAN=ON", bau.cmake_argumente(variante), variante)
+        for variante in ("win-cuda12-x64", "linux-cuda12-x64", "macos-arm64"):
+            self.assertFalse([a for a in bau.cmake_argumente(variante) if "VULKAN" in a],
                              variante)
 
     def test_mac_baut_metal(self):
@@ -297,7 +310,7 @@ class TestPacken(unittest.TestCase):
     def test_beschreibung_neben_dem_paket(self):
         bau_ordner = _bauordner(self.wurzel, False)
         paket = bau.packen(bau_ordner, self.quelle, "linux-cuda12-x64", self.ziel)
-        self.assertEqual(os.path.basename(paket), "qwentts-2edb35f-b2-linux-cuda12-x64.tar.gz")
+        self.assertEqual(os.path.basename(paket), "qwentts-2edb35f-b3-linux-cuda12-x64.tar.gz")
         with open(bau.beipack_pfad(paket), encoding="utf-8") as f:
             beipack = json.load(f)
         with open(paket, "rb") as f:
@@ -308,7 +321,7 @@ class TestPacken(unittest.TestCase):
         self.assertEqual(beipack["variante"], "linux-cuda12-x64")
         self.assertEqual(beipack["build"], bau.QUELLE_COMMIT)
         self.assertTrue(bau.beipack_pfad(paket).endswith(
-            "qwentts-2edb35f-b2-linux-cuda12-x64.json"))
+            "qwentts-2edb35f-b3-linux-cuda12-x64.json"))
 
     def test_versionierte_bibliotheken_bleiben_verweise(self):
         # ggml setzt SOVERSION: libggml-base.so -> .so.0 -> .so.0.9.4. Als
@@ -336,6 +349,21 @@ class TestPacken(unittest.TestCase):
                 namen = _namen(bau.packen(bau_ordner, self.quelle, variante, self.ziel))
                 for v in CPU_VARIANTEN:
                     self.assertIn(muster % v, namen)
+
+    def test_cpu_paket_ohne_vulkan_kein_paket(self):
+        # ggml laedt Backends stumm: ein CPU-Paket ohne ggml-vulkan rechnete
+        # auf der AMD-Karte wortlos auf der CPU.
+        for variante, windows in (("win-cpu-x64", True), ("linux-cpu-x64", False)):
+            with self.subTest(variante=variante):
+                bau_ordner = _bauordner(os.path.join(self.wurzel, "ov-" + variante),
+                                        windows, vulkan=False)
+                with self.assertRaises(RuntimeError):
+                    bau.packen(bau_ordner, self.quelle, variante, self.ziel,
+                               needed=lambda pfad: [])
+
+    def test_cuda_paket_braucht_kein_vulkan(self):
+        bau_ordner = _bauordner(os.path.join(self.wurzel, "cuda-ov"), True, vulkan=False)
+        self.assertTrue(bau.packen(bau_ordner, self.quelle, "win-cuda12-x64", self.ziel))
 
     def test_x86_ohne_cpu_varianten_kein_paket(self):
         # Fehlen sie, ist der Bau wieder auf eine CPU zugeschnitten -- oder
@@ -369,7 +397,7 @@ class TestPacken(unittest.TestCase):
         bau_ordner = _bauordner(self.wurzel, False)
         paket = bau.packen(bau_ordner, self.quelle, "linux-cpu-x64", self.ziel)
         with open(bau.beipack_pfad(paket), encoding="utf-8") as f:
-            self.assertEqual(json.load(f)["bau"], 2)
+            self.assertEqual(json.load(f)["bau"], 3)
 
     def test_installieren_packt_in_den_zielordner(self):
         for variante, windows in (("linux-cpu-x64", False), ("win-cpu-x64", True)):
@@ -426,13 +454,20 @@ class TestAbhaengigkeiten(unittest.TestCase):
         self.assertTrue(bau.fremde_bibliotheken(self.ordner, "linux-cpu-x64",
                                                 lambda pfad: cuda))
 
+    def test_vulkan_loader_nur_fuer_cpu_varianten(self):
+        self.assertEqual(bau.fremde_bibliotheken(self.ordner, "linux-cpu-x64",
+                                                 lambda pfad: ["libvulkan.so.1"]), [])
+        self.assertTrue(bau.fremde_bibliotheken(self.ordner, "linux-cuda12-x64",
+                                                lambda pfad: ["libvulkan.so.1"]))
+
     def test_packen_bricht_bei_fremder_bibliothek_ab(self):
         tmp = tempfile.mkdtemp(dir=self.ordner)
         quelle = _quelle(tmp)
         bau_ordner = _bauordner(tmp, False)
         with self.assertRaises(RuntimeError):
+            # libvulkan ist seit b3 im CPU-Paket erlaubt -- libX11 nie.
             bau.packen(bau_ordner, quelle, "linux-cpu-x64", os.path.join(tmp, "dist"),
-                       needed=lambda pfad: ["libvulkan.so.1"])
+                       needed=lambda pfad: ["libX11.so.6"])
 
     def test_keine_elf_datei_hat_keine_abhaengigkeiten(self):
         self.assertEqual(bau.readelf_needed(os.path.join(self.ordner, "tts-server")), [])
@@ -503,7 +538,7 @@ class TestKommandozeile(unittest.TestCase):
         aus = io.StringIO()
         with contextlib.redirect_stdout(aus):
             self.assertEqual(bau.main(["--tag", "macos"]), 0)
-        self.assertEqual(aus.getvalue(), "qwentts-2edb35f-b2-macos\n")
+        self.assertEqual(aus.getvalue(), "qwentts-2edb35f-b3-macos\n")
 
 
 if __name__ == "__main__":

@@ -22,14 +22,14 @@ Issue #46), deshalb baut dieses Repo sie.
 
 | Release-Tag | Anhang | Backend |
 |---|---|---|
-| `qwentts-2edb35f-b2-windows` | `qwentts-2edb35f-b2-win-cuda12-x64.zip` | CUDA 12.8 |
-| | `qwentts-2edb35f-b2-win-cpu-x64.zip` | CPU |
-| `qwentts-2edb35f-b2-linux` | `qwentts-2edb35f-b2-linux-cuda12-x64.tar.gz` | CUDA 12.8 |
-| | `qwentts-2edb35f-b2-linux-cpu-x64.tar.gz` | CPU |
-| `qwentts-2edb35f-b2-macos` | `qwentts-2edb35f-b2-macos-arm64.tar.gz` | Metal (Apple Silicon) |
+| `qwentts-2edb35f-b3-windows` | `qwentts-2edb35f-b3-win-cuda12-x64.zip` | CUDA 12.8 |
+| | `qwentts-2edb35f-b3-win-cpu-x64.zip` | CPU + Vulkan |
+| `qwentts-2edb35f-b3-linux` | `qwentts-2edb35f-b3-linux-cuda12-x64.tar.gz` | CUDA 12.8 |
+| | `qwentts-2edb35f-b3-linux-cpu-x64.tar.gz` | CPU + Vulkan |
+| `qwentts-2edb35f-b3-macos` | `qwentts-2edb35f-b3-macos-arm64.tar.gz` | Metal (Apple Silicon) |
 
-**b2 nehmen, nicht den ersten Bau** (`qwentts-2edb35f-windows|linux|macos`,
-ohne Baunummer). Der war auf die CPU der Baumaschine zugeschnitten: Unter
+**b3 nehmen (b2 ohne Vulkan), nicht den ersten Bau**
+(`qwentts-2edb35f-windows|linux|macos`, ohne Baunummer). Der war auf die CPU der Baumaschine zugeschnitten: Unter
 Linux bricht er auf jeder CPU ohne AVX-512 mit „Illegal instruction“ ab, also
 auch auf Intel-Desktop-Chips ab der 12. Generation. Außerdem fehlte unter
 Linux `libgomp`. Er bleibt veröffentlicht, weil ein Tag nie ersetzt wird.
@@ -61,7 +61,9 @@ veröffentlicht hat.
   (`CMAKE_OSX_DEPLOYMENT_TARGET=14.0`, `RPATH @loader_path`), ab dem M1
   (`GGML_NATIVE=OFF`).
   Intel-Macs werden nicht gebaut.
-- Keine Builds für Vulkan oder ROCm.
+- **Vulkan** (seit b3) steckt in den CPU-Paketen für Windows und Linux: mit
+  Vulkan-Treiber rechnet eine AMD- oder Intel-Grafik, sonst die CPU. Den
+  Loader (`libvulkan.so.1`) bringt das System. Keine Builds für ROCm.
 
 ## Was die Programme können
 

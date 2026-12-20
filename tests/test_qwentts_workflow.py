@@ -169,7 +169,9 @@ class TestQwenttsWorkflow(unittest.TestCase):
     def test_keine_forgejo_adresse_im_klon(self):
         # Die Adresse der Instanz kommt nur aus dem Secret.
         hosts = set(re.findall(r"https://([A-Za-z0-9.-]+)", self.text))
-        self.assertEqual(hosts - {"developer.download.nvidia.com"}, set())
+        # Oeffentlich seit b3: das Vulkan-SDK (LunarG) und die Quellen von glslc.
+        self.assertEqual(hosts - {"developer.download.nvidia.com", "sdk.lunarg.com",
+                                  "github.com"}, set())
 
     def test_auch_der_testlauf_kann_sha256(self):
         with open(os.path.join(WURZEL, ".github", "workflows", "tests.yml"),
@@ -189,6 +191,35 @@ class TestQwenttsWorkflow(unittest.TestCase):
         self.assertIn("Get-FileHash", lauf)
         for teil in ("cuda_nvcc", "cuda_cudart", "libcublas", "cuda_cccl"):
             self.assertRegex(lauf, r'%s"\s*;\s*v\s*=\s*"[0-9.]+"\s*;\s*s\s*=\s*"[0-9a-f]{64}"' % teil)
+
+    def test_vulkan_sdk_unter_windows_mit_fester_summe(self):
+        schritt = _schritt(self.wf, "bauen", "Vulkan-SDK (Windows)")
+        self.assertIn("matrix.vulkan", schritt["if"])
+        self.assertIn("Get-FileHash", schritt["run"])
+        self.assertIn("VULKAN_SHA256", schritt["run"])
+        umgebung = self.wf["jobs"]["bauen"]["env"]
+        self.assertRegex(umgebung["VULKAN_SHA256"], r"^[0-9a-f]{64}$")
+        self.assertRegex(umgebung["VULKAN_VERSION"], r"^\d+\.\d+\.\d+\.\d+$")
+
+    def test_vulkan_unter_linux_per_commit_festgenagelt(self):
+        schritt = _schritt(self.wf, "bauen", "Vulkan (Linux)")
+        self.assertIn("matrix.vulkan", schritt["if"])
+        for name in ("SHADERC_COMMIT", "GLSLANG_COMMIT", "SPIRV_TOOLS_COMMIT",
+                     "SPIRV_HEADERS_COMMIT", "VULKAN_HEADERS_COMMIT"):
+            self.assertRegex(schritt["env"][name], r"^[0-9a-f]{40}$", name)
+        self.assertIn("glslc --version", schritt["run"])
+
+    def test_startprobe_laedt_die_backends(self):
+        # --help kehrt vor backend_load() zurueck; ein unbekanntes Geraet laesst
+        # tts-server alle Backends laden und sie aufzaehlen (backend_check_device).
+        lauf = _schritt(self.wf, "bauen", "Startprobe")["run"]
+        self.assertIn("--device KEIN", lauf)
+        self.assertIn('grep -q "Available:', lauf)
+
+    def test_vulkan_schritte_haben_eine_frist(self):
+        for name in ("Vulkan-SDK (Windows)", "Vulkan (Linux)"):
+            frist = _schritt(self.wf, "bauen", name).get("timeout-minutes", 0)
+            self.assertTrue(0 < frist <= 45, "%s: %r" % (name, frist))
 
     def test_cuda_schritte_haben_eine_frist(self):
         # Ein haengender Schritt darf nicht die Frist des ganzen Jobs fressen.

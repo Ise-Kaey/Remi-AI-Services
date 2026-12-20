@@ -22,14 +22,14 @@ Changes to the copy would be listed here. There are none so far.
 
 | Release tag | Asset | Backend |
 |---|---|---|
-| `qwentts-2edb35f-b2-windows` | `qwentts-2edb35f-b2-win-cuda12-x64.zip` | CUDA 12.8 |
-| | `qwentts-2edb35f-b2-win-cpu-x64.zip` | CPU |
-| `qwentts-2edb35f-b2-linux` | `qwentts-2edb35f-b2-linux-cuda12-x64.tar.gz` | CUDA 12.8 |
-| | `qwentts-2edb35f-b2-linux-cpu-x64.tar.gz` | CPU |
-| `qwentts-2edb35f-b2-macos` | `qwentts-2edb35f-b2-macos-arm64.tar.gz` | Metal (Apple Silicon) |
+| `qwentts-2edb35f-b3-windows` | `qwentts-2edb35f-b3-win-cuda12-x64.zip` | CUDA 12.8 |
+| | `qwentts-2edb35f-b3-win-cpu-x64.zip` | CPU + Vulkan |
+| `qwentts-2edb35f-b3-linux` | `qwentts-2edb35f-b3-linux-cuda12-x64.tar.gz` | CUDA 12.8 |
+| | `qwentts-2edb35f-b3-linux-cpu-x64.tar.gz` | CPU + Vulkan |
+| `qwentts-2edb35f-b3-macos` | `qwentts-2edb35f-b3-macos-arm64.tar.gz` | Metal (Apple Silicon) |
 
-**Use b2, not the first build** (`qwentts-2edb35f-windows|linux|macos`, without
-a build number). That one was tuned to the CPU of the build machine: on Linux it
+**Use b3 (b2 without Vulkan), not the first build**
+(`qwentts-2edb35f-windows|linux|macos`, without a build number). That one was tuned to the CPU of the build machine: on Linux it
 stops with "Illegal instruction" on any CPU without AVX-512, which includes
 Intel desktop chips from the 12th generation on. It also lacked `libgomp` on
 Linux. It stays published, because published tags are never replaced.
@@ -58,7 +58,9 @@ The tags show up under Releases once the `qwentts` workflow has published them.
 - **macOS** is built on macOS 26 for arm64 and targets macOS 14 or newer
   (`CMAKE_OSX_DEPLOYMENT_TARGET=14.0`, `RPATH @loader_path`), for the M1 and
   up (`GGML_NATIVE=OFF`). Intel Macs are not built.
-- No Vulkan or ROCm builds.
+- **Vulkan** (since b3) is in the CPU packages for Windows and Linux: with a
+  Vulkan driver an AMD or Intel GPU computes, otherwise the CPU. The loader
+  (`libvulkan.so.1`) comes from the system. No ROCm builds.
 
 ## What it can do
 

@@ -56,8 +56,16 @@ GGML_COMMIT = "ef4555b7aede4467a5de803b103615e0a5f30dd8"
 #: Die Baunummer zum selben Quellstand. Ein veroeffentlichter Tag wird nie
 #: ersetzt; ein besserer Bau desselben Stands bekommt die naechste Nummer.
 #: b1 (Tags ohne -b) war auf die CPU der Baumaschine zugeschnitten
-#: (GGML_NATIVE) und brachte unter Linux libgomp nicht mit.
-BAU = 2
+#: (GGML_NATIVE) und brachte unter Linux libgomp nicht mit. b3 (20.12.2026):
+#: Vulkan in den CPU-Varianten (VULKAN_IN_CPU).
+BAU = 3
+
+#: Vulkan in den CPU-Varianten, wie im llama-Bau: eine AMD- oder Intel-Grafik
+#: rechnet mit, ohne Vulkan-Treiber laedt das Backend nicht und die CPU
+#: rechnet. qwentts.cpp bringt Vulkan-Kernel fuer seine eigenen Ops mit
+#: (docs/ARCHITECTURE.md dort); ggml_backend_init_best nimmt eine Karte vor
+#: der Grafik im Prozessor vor der CPU.
+VULKAN_IN_CPU = True
 
 #: Variante -> System (der Tag-Teil). Windows packt .zip, der Rest .tar.gz.
 VARIANTEN = {
@@ -104,6 +112,8 @@ GOMP_COPYRIGHT = "/usr/share/doc/libgomp1/copyright"
 LINUX_SYSTEM = ("libc.so.6", "libm.so.6", "libstdc++.so.6", "libgcc_s.so.1",
                 "libpthread.so.0", "libdl.so.2", "librt.so.1", "ld-linux-x86-64.so.2")
 LINUX_CUDA = ("libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12", "libcuda.so.1")
+#: Der Vulkan-Loader kommt vom System (mesa/Treiber), nur fuer CPU-Varianten.
+LINUX_VULKAN = ("libvulkan.so.1",)
 
 MANIFEST = ".manifest.json"
 ZIEL = os.path.join(WURZEL, "dist")
@@ -141,9 +151,14 @@ def matrix(welches: str) -> dict:
     """Die Varianten eines Systems (oder ``alle``) fuer strategy.matrix."""
     if welches != "alle" and welches not in SYSTEME:
         raise ValueError("unbekanntes System: %s" % welches)
-    return {"include": [{"variante": v, "system": s}
+    return {"include": [{"variante": v, "system": s, "vulkan": vulkan_gewollt(v)}
                         for v, s in VARIANTEN.items()
                         if welches in ("alle", s)]}
+
+
+def vulkan_gewollt(variante: str) -> bool:
+    """Baut diese Variante ggml-vulkan mit (und braucht der Bau das SDK)?"""
+    return VULKAN_IN_CPU and system(variante) != "macos" and "-cpu" in variante
 
 
 def _windows(variante: str) -> bool:
@@ -165,6 +180,8 @@ def cmake_argumente(variante: str) -> list:
     if "-cuda" in variante:
         argumente += ["-DGGML_CUDA=ON",
                       "-DCMAKE_CUDA_ARCHITECTURES=" + CUDA_ARCHITEKTUREN]
+    elif vulkan_gewollt(variante):
+        argumente += ["-DGGML_VULKAN=ON"]
     elif welches == "macos":
         argumente += ["-DGGML_METAL=ON"]
     # Die ggml-Bibliotheken liegen neben den Programmen. Ohne relative RPATH
@@ -246,6 +263,8 @@ def fremde_bibliotheken(ordner: str, variante: str, needed=readelf_needed) -> li
     """
     eigene = set(os.listdir(ordner))
     erlaubt = set(LINUX_SYSTEM) | (set(LINUX_CUDA) if "-cuda" in variante else set())
+    if vulkan_gewollt(variante):
+        erlaubt |= set(LINUX_VULKAN)
     raus = []
     for name in sorted(eigene):
         pfad = os.path.join(ordner, name)
@@ -331,6 +350,12 @@ def packen(bau_ordner: str, quelle: str, variante: str, ziel_ordner: str,
             raise RuntimeError("libgomp fehlt: %s" % ", ".join(fehlt))
     if system(variante) != "macos":
         _cpu_varianten_pruefen(vorhanden, windows)
+    if vulkan_gewollt(variante):
+        # ggml laedt Backends stumm: ohne diese Datei rechnete eine AMD-Karte
+        # wortlos auf der CPU.
+        name = "ggml-vulkan.dll" if windows else "libggml-vulkan.so"
+        if name not in [n.lower() for n in vorhanden]:
+            raise RuntimeError("%s fehlt im CPU-Paket (VULKAN_IN_CPU)" % name)
     if needed is None and linux and sys.platform.startswith("linux"):
         needed = readelf_needed
 

@@ -78,6 +78,11 @@ jobs:
       VARIANTE: ${{ matrix.variante }}
       CUDA_REDIST: https://developer.download.nvidia.com/compute/cuda/redist
       CUDA_KEYRING_URL: https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
+      # Vulkan in den CPU-Varianten (VULKAN_IN_CPU in bau.py, seit b3): dasselbe
+      # SDK und dieselbe Summe wie llamacpp.yml (erster eigener Lauf 06.12.).
+      VULKAN_URL: https://sdk.lunarg.com/sdk/download
+      VULKAN_VERSION: "1.4.313.2"
+      VULKAN_SHA256: "34a921d951858274ca8e470e9d0a3b7624db41216b3908ccea9f73c8a1b7500e"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -146,6 +151,70 @@ jobs:
           echo "/usr/local/cuda-12.8/bin" >> "$GITHUB_PATH"
           echo "CUDACXX=/usr/local/cuda-12.8/bin/nvcc" >> "$GITHUB_ENV"
 
+      - name: Vulkan-SDK (Windows)
+        if: matrix.vulkan && runner.os == 'Windows'
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $curl = Join-Path $env:SystemRoot "System32\curl.exe"
+          $datei = "vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          $exe = Join-Path $env:RUNNER_TEMP $datei
+          & $curl -sSfL --retry 3 --connect-timeout 30 -o $exe "$env:VULKAN_URL/$env:VULKAN_VERSION/windows/$datei"
+          if ($LASTEXITCODE -ne 0) { throw "Laden von $datei endete mit $LASTEXITCODE" }
+          $ist = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
+          Write-Host "SHA256 ${datei}: $ist"
+          if ($ist -ne $env:VULKAN_SHA256) { throw "Pruefsumme von $datei passt nicht: $ist" }
+          & $exe --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE -ne 0) { throw "Installation von $datei endete mit $LASTEXITCODE" }
+          $sdk = "C:\VulkanSDK\$env:VULKAN_VERSION"
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw "glslc.exe fehlt in $sdk" }
+          & "$sdk\Bin\glslc.exe" --version
+          "VULKAN_SDK=$sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "$sdk\Bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      # Wie llamacpp.yml, nur direkt auf Ubuntu 22.04 statt im Container: der
+      # Loader aus apt, glslc gebaut (nur zum Bauen, nie im Paket) aus shaderc
+      # v2025.2 mit den Commits seiner DEPS-Datei, die Vulkan-Header aus SDK
+      # 1.4.313 -- die aus 22.04 sind zu alt fuer das, was ein neues glslc in
+      # ggml-vulkan freischaltet. Begruendung der Schalter dort.
+      - name: Vulkan (Linux)
+        if: matrix.vulkan && runner.os == 'Linux'
+        timeout-minutes: 45
+        env:
+          QUELLE: https://github.com
+          SHADERC_COMMIT: 3362e24c42ab5bf7ad32c0fec64b0a0ddeb2fda1
+          GLSLANG_COMMIT: 697683e6b8871420d7d942b1a2fe233242ab5608
+          SPIRV_TOOLS_COMMIT: a62abcb402009b9ca5975e6167c09f237f630e0e
+          SPIRV_HEADERS_COMMIT: aa6cef192b8e693916eb713e7a9ccadf06062ceb
+          VULKAN_HEADERS_COMMIT: 409c16be502e39fe70dd6fe2d9ad4842ef2c9a53
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvulkan-dev
+          holen() {
+            git init -q "$1"
+            git -C "$1" fetch -q --depth 1 "$QUELLE/$2.git" "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$3"
+          }
+          q="$RUNNER_TEMP/glslc"
+          holen "$q/vulkan-headers" KhronosGroup/Vulkan-Headers "$VULKAN_HEADERS_COMMIT"
+          holen "$q/shaderc" google/shaderc "$SHADERC_COMMIT"
+          holen "$q/shaderc/third_party/glslang" KhronosGroup/glslang "$GLSLANG_COMMIT"
+          holen "$q/shaderc/third_party/spirv-tools" KhronosGroup/SPIRV-Tools "$SPIRV_TOOLS_COMMIT"
+          holen "$q/shaderc/third_party/spirv-headers" KhronosGroup/SPIRV-Headers "$SPIRV_HEADERS_COMMIT"
+          cmake -S "$q/vulkan-headers" -B "$q/b-vulkan" -G Ninja -DCMAKE_INSTALL_PREFIX=/usr/local
+          sudo cmake --install "$q/b-vulkan"
+          cmake -S "$q/shaderc/third_party/spirv-headers" -B "$q/b-spirv" -G Ninja -DCMAKE_INSTALL_PREFIX=/usr/local
+          sudo cmake --install "$q/b-spirv"
+          cmake -S "$q/shaderc" -B "$q/b" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DSHADERC_SKIP_TESTS=ON -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+            -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
+            -DSPIRV_WERROR=OFF -DSPIRV_SKIP_EXECUTABLES=ON -DENABLE_GLSLANG_BINARIES=OFF
+          cmake --build "$q/b" --target glslc_exe
+          sudo install -m 0755 "$q/b/glslc/glslc" /usr/local/bin/glslc
+          grep -m1 "define VK_HEADER_VERSION " /usr/local/include/vulkan/vulkan_core.h
+          glslc --version
+
       # vcvars64: Compiler, Ninja-Umgebung und VCToolsRedistDir, aus dem das
       # Skript die MSVC-Laufzeit ins Paket legt.
       - name: Bauen und packen (Windows)
@@ -173,6 +242,12 @@ jobs:
           ./probe/tts-server --help > hilfe.txt 2>&1 || true
           cat hilfe.txt
           grep -q -- "--no-fa" hilfe.txt
+          # --help kehrt vor dem Laden der Backends zurueck. Ein unbekanntes
+          # Geraet laesst alle laden (auch ggml-vulkan) und zaehlt sie auf;
+          # Ende 1 ist hier richtig, ein Absturz nicht.
+          ./probe/tts-server --model x --codec y --device KEIN > geraete.txt 2>&1 || true
+          cat geraete.txt
+          grep -q "Available:.*CPU" geraete.txt
 
       - uses: actions/upload-artifact@v7
         with:
