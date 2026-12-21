@@ -71,6 +71,15 @@ Details, measurements and known limits are in [llamacpp/README.md](llamacpp/READ
 
 Details and known limits are in [postgresql/README.md](postgresql/README.md).
 
+## Data
+
+| Data | What it is | Source | Licence | Release |
+|---|---|---|---|---|
+| [laender](laender/README.md) | IP ranges to country code (IPv4 and IPv6), for the country bans of Remi AI | [sapics/ip-location-db](https://github.com/sapics/ip-location-db), `user-country` | PDDL 1.0 (public domain) | `laender`, renewed weekly |
+
+Unlike the services, this is a mirror: the files are checked
+([laender/pruefen.py](laender/pruefen.py)) and packed, never changed.
+
 ## How releases work
 
 - **One tag per service, source version and operating system**:
@@ -115,6 +124,7 @@ trees keep their own licenses:
 - **llama.cpp** (fork [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp)): the ggml authors, MIT
 - **llama-cpp-python**: Andrei Betlen and contributors, MIT
 - **PostgreSQL**: PostgreSQL Global Development Group, PostgreSQL License
+- **user-country** (country data): sapics/ip-location-db, PDDL 1.0
 - **Qwen3-TTS** models and the 12 Hz tokenizer: Alibaba Qwen team, Apache 2.0.
   GGUF conversions: [Serveurperso/Qwen3-TTS-GGUF](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF).
   The models are **not** part of the packages.

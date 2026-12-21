@@ -1,0 +1,111 @@
+# Die Laenderdatenbank fuer die Laendersperren von Remi AI -- ein Spiegel.
+#
+# Quelle: sapics/ip-location-db, Datenbank user-country (PDDL 1.0, gemeinfrei).
+# Woechentlich und von Hand: laden, gegen die Pruefsummen von sapics pruefen,
+# laender/pruefen.py prueft Format und Umfang und packt EIN gz. Veroeffentlicht
+# unter dem festen Tag "laender"; die drei Anhaenge werden ersetzt. Faellt
+# eine Pruefung durch, endet der Lauf rot und der alte Stand bleibt stehen.
+#
+# Remi AI liest erst laender.json, dann gz und .sha256 -- darum kommt
+# laender.json als LETZTES hoch: ein halber Wechsel scheitert an der Summe,
+# nie an einem neuen Stand mit altem Inhalt.
+#
+# KEIN ${{ }} IN run-ZEILEN: alles geht ueber env (tests/test_laender_workflow.py).
+
+name: laender
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: laender
+  cancel-in-progress: false
+
+jobs:
+  spiegeln:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ZIEL_COMMIT: ${{ github.sha }}
+      TAG: laender
+      QUELLE: https://github.com/sapics/ip-location-db/releases/download
+      FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
+    steps:
+      # Fuer laender/pruefen.py, werkzeug/forgejo_release.py und git ls-remote.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Laden
+        run: |
+          mkdir -p roh
+          for f in user-country-ipv4.csv user-country-ipv6.csv; do
+            curl -fsSL --retry 3 -o "roh/$f" "$QUELLE/latest/$f"
+            curl -fsSL --retry 3 -o "roh/$f.sha256" "$QUELLE/checksum/$f.sha256"
+          done
+          ls -l roh
+
+      - name: Pruefen
+        run: |
+          python3 laender/pruefen.py \
+            --v4 roh/user-country-ipv4.csv --v6 roh/user-country-ipv6.csv \
+            --sha-v4 roh/user-country-ipv4.csv.sha256 --sha-v6 roh/user-country-ipv6.csv.sha256 \
+            --stand "$(date -u +%F)" --ziel dist
+          ls -l dist
+
+      # Gleicher Inhalt und laender.json da: nichts hochladen -- der Stand in
+      # laender.json bleibt das Datum der letzten Aenderung.
+      - name: Vergleichen
+        run: |
+          neu=$(cut -d' ' -f1 dist/laender.csv.gz.sha256)
+          alt=""
+          if gh release download "$TAG" -p laender.csv.gz.sha256 -O alt.sha256 2>/dev/null; then
+            alt=$(cut -d' ' -f1 alt.sha256)
+          fi
+          # laender.json kommt zuletzt hoch: fehlt sie, war der letzte Lauf halb.
+          json_da=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -cx laender.json || true)
+          if [ "$neu" = "$alt" ] && [ "$json_da" = "1" ]; then echo "NEU=nein" >> "$GITHUB_ENV"; else echo "NEU=ja" >> "$GITHUB_ENV"; fi
+          echo "alt=$alt neu=$neu"
+
+      - name: Veroeffentlichen
+        if: env.NEU == 'ja'
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --latest=false --target "$ZIEL_COMMIT" \
+              --title "Laenderdatenbank" \
+              --notes "Spiegel von sapics/ip-location-db user-country (PDDL 1.0) fuer die Laendersperren von Remi AI. Woechentlich erneuert; Format und Pruefung: laender/README.md."
+          fi
+          gh release upload "$TAG" dist/laender.csv.gz --clobber
+          gh release upload "$TAG" dist/laender.csv.gz.sha256 --clobber
+          gh release upload "$TAG" dist/laender.json --clobber
+
+      # DIE ZWEITE QUELLE wie in qwentts.yml: an mit FORGEJO_AKTIV = "ja".
+      # forgejo_release.py vergleicht selbst und holt nach, was ein Lauf mit
+      # unerreichbarem Forgejo liegen liess -- darum auch ohne neuen Inhalt.
+      - name: Forgejo
+        if: vars.FORGEJO_AKTIV == 'ja'
+        continue-on-error: true
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJO_URL: ${{ secrets.FORGEJO_URL }}
+        run: |
+          if [ -z "$FORGEJO_URL" ]; then echo "Secret FORGEJO_URL fehlt"; exit 1; fi
+          sha=$(git ls-remote origin "refs/tags/$TAG" | cut -f1)
+          if [ -z "$sha" ]; then echo "Tag $TAG fehlt bei GitHub"; exit 1; fi
+          rm -rf aktuell && mkdir aktuell
+          gh release download "$TAG" -D aktuell
+          titel=$(gh release view "$TAG" --json name --jq .name)
+          gh release view "$TAG" --json body --jq .body > forgejo_notes.md
+          python3 werkzeug/forgejo_release.py \
+            --api "${FORGEJO_URL%/}/api/v1/repos/$FORGEJO_REPO" \
+            --tag "$TAG" --sha "$sha" --titel "$titel" --notes forgejo_notes.md \
+            --github "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --summe laender.csv.gz.sha256 aktuell/*

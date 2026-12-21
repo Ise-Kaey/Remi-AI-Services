@@ -72,6 +72,15 @@ Einzelheiten, Messwerte und bekannte Grenzen stehen in [llamacpp/README.de.md](l
 
 Einzelheiten und bekannte Grenzen stehen in [postgresql/README.de.md](postgresql/README.de.md).
 
+## Daten
+
+| Daten | Was sie sind | Quelle | Lizenz | Release |
+|---|---|---|---|---|
+| [laender](laender/README.md) | IP-Bereiche zu Ländercode (IPv4 und IPv6), für die Ländersperren von Remi AI | [sapics/ip-location-db](https://github.com/sapics/ip-location-db), `user-country` | PDDL 1.0 (gemeinfrei) | `laender`, wöchentlich erneuert |
+
+Anders als die Dienste ist das ein Spiegel: die Dateien werden geprüft
+([laender/pruefen.py](laender/pruefen.py)) und gepackt, nie verändert.
+
 ## Wie die Releases aufgebaut sind
 
 - **Ein Tag je Dienst, Quellstand und Betriebssystem**:
@@ -117,6 +126,7 @@ behalten ihre eigenen Lizenzen:
 - **llama.cpp** (Fork [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp)): die ggml-Autoren, MIT
 - **llama-cpp-python**: Andrei Betlen und Mitwirkende, MIT
 - **PostgreSQL**: PostgreSQL Global Development Group, PostgreSQL-Lizenz
+- **user-country** (Länderdaten): sapics/ip-location-db, PDDL 1.0
 - **Qwen3-TTS**-Modelle und der 12-Hz-Tokenizer: Alibaba Qwen-Team, Apache 2.0.
   GGUF-Umwandlungen: [Serveurperso/Qwen3-TTS-GGUF](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF).
   Die Modelle sind **nicht** in den Paketen enthalten.
