@@ -18,11 +18,25 @@ from llama_cpp import Llama
 llm = Llama(model_path=guard("model.gguf"))
 ```
 
-Ist das Modell geteilt (`-00001-of-00003.gguf`), prüft `guard()` alle Teile.
+Ist es ein geteiltes GGUF (`-00001-of-00003.gguf`), prüft `guard()` alle Teile.
+Für einen Modellordner (transformers, diffusers) nimm `scan_folder()`. Es meldet nur:
+liegen dort `.pt`-, `.ckpt`- oder `.bin`-Dateien, halte auch bei `pickle_foreign_code`
+und `pickle_not_fully_checked` an, wie `guard()` es tut.
 **Andere Dateien brauchen ihre eigene Prüfung:** Bildteile (`mmproj`),
 LoRA-Adapter, Entwurfsmodelle. Liegen sie in einem Ordner, prüfe den Ordner.
 
-`guard()` übergeht Warnungen. So siehst du sie, oder zeigst eine Meldung statt
+Bei einem PyTorch-Checkpoint hält `guard()` auch bei Code aus Paketen an, die du
+nicht freigegeben hast; siehe
+[PyTorch- und Pickle-Dateien](../README.de.md#pytorch--und-pickle-dateien):
+
+```python
+from gguf_sentry import guard
+
+checkpoint = guard("model.pt", trusted=["ultralytics"])
+# danach: torch.load(checkpoint, ...)
+```
+
+Sonst übergeht `guard()` Warnungen. So siehst du sie, oder zeigst eine Meldung statt
 eines Abbruchs:
 
 ```python
@@ -97,8 +111,8 @@ check("model.gguf")
 ## GitHub Actions
 
 Der Lauf wird rot, wenn ein Modell im Repo gesperrt ist, wenn sich eins nicht
-lesen lässt oder wenn es gar keine GGUF- oder ONNX-Datei gibt. Warnungen machen
-ihn nicht rot:
+lesen lässt oder wenn es gar keine Modelldatei gibt. Warnungen machen ihn nicht
+rot, auch nicht bei Pickle-Dateien mit Code aus anderen Paketen:
 
 ```yaml
 name: model-scan

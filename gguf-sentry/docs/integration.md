@@ -18,11 +18,24 @@ from llama_cpp import Llama
 llm = Llama(model_path=guard("model.gguf"))
 ```
 
-If the model is split (`-00001-of-00003.gguf`), `guard()` checks every part.
+If the model is a split GGUF (`-00001-of-00003.gguf`), `guard()` checks every part.
+For a model folder (transformers, diffusers), use `scan_folder()`. It only reports:
+for `.pt`, `.ckpt` or `.bin` files in it, also stop at `pickle_foreign_code` and
+`pickle_not_fully_checked`, as `guard()` does.
 **Other files need their own check:** vision parts (`mmproj`), LoRA adapters,
 draft models. If they are in one folder, scan the folder.
 
-`guard()` ignores warnings. To see them, or to show a message instead of stopping:
+For a PyTorch checkpoint, `guard()` also stops at code from packages you have not
+allowed; see [PyTorch and pickle files](../README.md#pytorch-and-pickle-files):
+
+```python
+from gguf_sentry import guard
+
+checkpoint = guard("model.pt", trusted=["ultralytics"])
+# then: torch.load(checkpoint, ...)
+```
+
+Apart from that, `guard()` ignores warnings. To see them, or to show a message instead of stopping:
 
 ```python
 from gguf_sentry import scan
@@ -96,7 +109,8 @@ check("model.gguf")
 ## GitHub Actions
 
 Fails the run if a model in the repo is blocked, if one cannot be read, or if
-there is no GGUF or ONNX file at all. Warnings do not fail it:
+there is no model file at all. Warnings do not fail it,
+not even pickle files with code from other packages:
 
 ```yaml
 name: model-scan

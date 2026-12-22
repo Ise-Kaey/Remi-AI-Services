@@ -28,3 +28,12 @@ templates and signatures.
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: the strings
 were converted to the format of `sperrliste.json`; some were left out, see
 `blocklist/ausnahmen.json`.
+
+**picklescan** (https://github.com/mmaitre314/picklescan), MIT License,
+Copyright (c) 2022 Matthieu Maitre. Its list of dangerous functions was the
+starting point for the known ways to run code through packages (`pickles.py`).
+The permission notice above applies in the same words.
+
+**PyTorch** (https://github.com/pytorch/pytorch), BSD-3-Clause. The names that
+count as harmless in `pickles.py` follow the list of its safe loading mode
+(`torch/_weights_only_unpickler.py`); no code was copied.

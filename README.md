@@ -73,9 +73,10 @@ Details and known limits are in [postgresql/README.md](postgresql/README.md).
 
 ## Tools
 
-**[gguf-sentry](gguf-sentry/README.md)** scans GGUF and ONNX models for malware
-without loading them: hidden programs at the end of the file, chat templates
-that break out of their sandbox, known malicious models. Pure Python, no
+**[gguf-sentry](gguf-sentry/README.md)** scans GGUF, ONNX, safetensors and
+PyTorch models for malware without loading them: hidden programs at the end of the
+file, code that runs while loading, chat templates that break out of their sandbox,
+known malicious models. Pure Python, no
 dependencies, MIT. How to make it scan automatically in your own project:
 [gguf-sentry/docs/integration.md](gguf-sentry/docs/integration.md).
 

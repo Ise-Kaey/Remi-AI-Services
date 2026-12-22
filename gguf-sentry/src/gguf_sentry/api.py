@@ -19,7 +19,7 @@ import time
 import urllib.request
 from dataclasses import dataclass, field
 
-from . import gguf, pruefungen, rechner, sperrliste, tiefe
+from . import gguf, pickles, pruefungen, rechner, safetensors, sperrliste, tiefe
 from .befund import FUND
 from .texts import FINDINGS, VALUES
 
@@ -31,7 +31,7 @@ BLOCK, WARN = "block", "warn"
 
 
 class UnsupportedFormat(ValueError):
-    """Neither GGUF nor ONNX -- not scanned, and therefore never "clean"."""
+    """None of the supported formats -- not scanned, and therefore never "clean"."""
 
 
 class BlockedModel(RuntimeError):
@@ -202,7 +202,8 @@ def _checked(path: str, found: list, sha256: str = "") -> Result:
 
 def scan(path: "str | os.PathLike[str]", deep: bool = False, sha256: str = "", progress=None) -> Result:
     """
-    Scan one GGUF or ONNX file.
+    Scan one GGUF, ONNX, safetensors or PyTorch/pickle file. The format is
+    recognised by content, not only by the file name.
 
     The quick scan reads the header, the gaps and the end of the file and takes
     well under a second. ``deep=True`` reads all of it, compares its SHA-256 with
@@ -212,40 +213,70 @@ def scan(path: "str | os.PathLike[str]", deep: bool = False, sha256: str = "", p
 
     One file means one file: a split model (-00001-of-00003.gguf) needs guard()
     or scan_folder(). Raises OSError if the file cannot be read and
-    UnsupportedFormat if it is neither GGUF nor readable ONNX.
+    UnsupportedFormat if it is in none of these formats.
     """
     _use_downloaded_list()
     path = os.fspath(path)
     is_gguf = _is_gguf(path)
-    if not is_gguf and not path.lower().endswith(".onnx"):
-        raise UnsupportedFormat("%s: neither GGUF nor ONNX" % path)
+    is_onnx = not is_gguf and path.lower().endswith(".onnx")
+    # Always both: one file can be valid in two formats.
+    others = [b for b in (pickles.befunde(path), safetensors.befunde(path)) if b is not None]
+    if not is_gguf and not is_onnx and not others:
+        raise UnsupportedFormat("%s: not a readable GGUF, ONNX, safetensors or PyTorch/pickle file" % path)
+    digest = ""
     if deep:
         found, digest = tiefe.tief(path, progress, sha256)
-        return _checked(path, found, digest)
-    found = pruefungen.schnell(path, sha256)
-    if not is_gguf:
-        found += tiefe.onnx_befunde(path)
-    return _checked(path, found)
+    else:
+        found = pruefungen.schnell(path, sha256)
+        if is_onnx:
+            found += tiefe.onnx_befunde(path)
+    return _checked(path, sum(others, found), digest)
 
 
-def guard(path: "str | os.PathLike[str]", deep: bool = False, sha256: str = "") -> str:
+def _stops(finding: Finding, trusted) -> bool:
+    """Pickle runs while loading, so there "unknown" is reason enough."""
+    if finding.code == "pickle_foreign_code":
+        return finding.values["package"] not in trusted
+    return finding.level == BLOCK or finding.code == "pickle_not_fully_checked"
+
+
+def guard(path: "str | os.PathLike[str]", deep: bool = False, sha256: str = "", trusted=()) -> str:
     """
     The path if nothing blocks it, else BlockedModel. For the line before
-    loading. Checks every part of a split model that is there; warnings do not
-    stop it, use scan() to see them.
+    loading. Checks every part of a split GGUF model that is there; warnings do
+    not stop it, use scan() to see them.
+
+    PyTorch/pickle files run code while loading, so there guard() also stops at
+    code from packages that are not in ``trusted`` (package names, for example
+    ["ultralytics"]) and at anything that could not be read.
     """
     path = os.fspath(path)
+    trusted = (trusted,) if isinstance(trusted, str) else tuple(trusted)
     for part in gguf.teile(path):
         result = scan(part, deep, sha256 if part == path else "")
-        if result.blocked:
+        if any(_stops(f, trusted) for f in result.findings):
             raise BlockedModel(result)
     return path
 
 
+#: In a folder these are always reported, readable or not. Everything else is
+#: recognised by content; .bin is too common a name for other things.
+_MODEL_NAMES = (".gguf", ".onnx", ".safetensors", ".pt", ".pth", ".ckpt", ".pkl", ".pickle", ".joblib",
+                ".pth.tar")
+
+
+def _maybe_model(path: str) -> bool:
+    """A cheap look at the first bytes; scan() decides."""
+    with open(path, "rb") as f:
+        head = f.read(9)
+    return (head[:4] in (gguf.SIGNATUR, b"PK\x03\x04") or pickles.ist_anfang(head) or head[8:] == b"{"
+            or path.lower().endswith(".bin"))
+
+
 def scan_folder(folder: "str | os.PathLike[str]", deep: bool = False):
     """
-    Yield a Result for every GGUF and ONNX file below ``folder``. GGUF files are
-    recognised by content, so the unnamed blobs of Ollama are found as well. A
+    Yield a Result for every model file below ``folder``. Files without a known
+    ending are recognised by content, for example the unnamed blobs of Ollama. A
     file or subfolder that cannot be read yields a Result with ``error``. Linked
     folders are followed, each folder once.
     """
@@ -263,12 +294,16 @@ def scan_folder(folder: "str | os.PathLike[str]", deep: bool = False):
         folders.sort()
         for name in sorted(names):
             path = os.path.join(base, name)
-            model = name.lower().endswith((".gguf", ".onnx"))
+            model = name.lower().endswith(_MODEL_NAMES)
             try:
                 if not stat.S_ISREG(os.stat(path).st_mode):     # a pipe would block forever
                     continue
-                if model or _is_gguf(path):
-                    yield scan(path, deep)
+                if model or _maybe_model(path):
+                    try:
+                        yield scan(path, deep)
+                    except UnsupportedFormat:
+                        if model:
+                            raise
             except FileNotFoundError as e:                      # a dead link
                 if model:
                     yield failed(path, e)

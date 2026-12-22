@@ -31,7 +31,7 @@ def _print(results, args) -> int:
     if args.json:
         print(api.as_json(kept))
     if not seen:
-        print("nothing scanned: no GGUF or ONNX files found", file=sys.stderr)
+        print("nothing scanned: no model files found", file=sys.stderr)
     return 1 if blocked else 2 if failed or not seen else 0
 
 
@@ -58,7 +58,7 @@ def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):    # a file name the console cannot show
             stream.reconfigure(errors="backslashreplace")
-    p = argparse.ArgumentParser(prog="gguf-sentry", description="Scan GGUF and ONNX models for malware without loading them.")
+    p = argparse.ArgumentParser(prog="gguf-sentry", description="Scan GGUF, ONNX, safetensors and PyTorch models for malware without loading them.")
     p.add_argument("--version", action="version",
                    version="gguf-sentry %s, block list %s" % (__version__, api.blocklist_date()))
     out = argparse.ArgumentParser(add_help=False)

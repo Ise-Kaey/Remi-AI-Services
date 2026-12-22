@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gguf-sentry"
 dynamic = ["version"]
-description = "Scans GGUF and ONNX models for malware, without loading them"
+description = "Scans GGUF, ONNX, safetensors and PyTorch models for malware, without loading them"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT AND CC-BY-4.0"
 license-files = ["LICENSE", "NOTICE.md"]
 authors = [{ name = "Ise_Kaey" }]
-keywords = ["gguf", "onnx", "llm", "security", "malware", "scanner"]
+keywords = ["gguf", "onnx", "safetensors", "pickle", "pytorch", "llm", "security", "malware", "scanner"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",

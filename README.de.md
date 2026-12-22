@@ -74,9 +74,10 @@ Einzelheiten und bekannte Grenzen stehen in [postgresql/README.de.md](postgresql
 
 ## Werkzeuge
 
-**[gguf-sentry](gguf-sentry/README.de.md)** prüft GGUF- und ONNX-Modelle auf
-Schadcode, ohne sie zu laden: versteckte Programme am Dateiende, Chat-Vorlagen,
-die aus ihrer Sandbox ausbrechen, bekannte Schadmodelle. Reines Python, keine
+**[gguf-sentry](gguf-sentry/README.de.md)** prüft Modelle in den Formaten GGUF,
+ONNX, safetensors und PyTorch auf Schadcode, ohne sie zu laden: versteckte
+Programme am Dateiende, Code, der beim Laden läuft, Chat-Vorlagen, die aus ihrer
+Sandbox ausbrechen, bekannte Schadmodelle. Reines Python, keine
 weiteren Pakete, MIT. Wie es in deinem Projekt von selbst prüft, steht in
 [gguf-sentry/docs/integration.de.md](gguf-sentry/docs/integration.de.md).
 

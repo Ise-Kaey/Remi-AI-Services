@@ -261,7 +261,7 @@ class TestBefehl(_Fall):
 
     def test_leerer_ordner_sagt_es(self):
         # Nichts geprueft ist nicht sauber.
-        self.assertEqual(self.lauf("scan", self.o)[::2], (2, "nothing scanned: no GGUF or ONNX files found\n"))
+        self.assertEqual(self.lauf("scan", self.o)[::2], (2, "nothing scanned: no model files found\n"))
 
     def test_scan_update(self):
         gut = self.modell("a.gguf")
@@ -290,6 +290,7 @@ class TestAnleitung(_Fall):
 
     def test_beispiele_laufen(self):
         self.modell("model.gguf")
+        self.datei("model.pt", inhalt=b"\x80\x02cultralytics\nModel\n.")
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.o)
         fremd = {"llama_cpp": types.SimpleNamespace(Llama=mock.Mock()),

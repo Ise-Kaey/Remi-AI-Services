@@ -49,6 +49,12 @@ FINDINGS = {
     "onnx_pfadausbruch": ("onnx_path_escape", "the ONNX model loads external data outside its folder: {location}",
                           "das ONNX-Modell l\u00e4dt externe Daten au\u00dferhalb seines Ordners: {location}"),
     "onnx_kaputt": ("onnx_unreadable", "ONNX not readable: {reason}", "ONNX nicht lesbar: {reason}"),
+    "pickle_gefaehrlich": ("pickle_dangerous_code", "loading the file runs {names}",
+                           "beim Laden ruft die Datei {names} auf"),
+    "pickle_fremdpaket": ("pickle_foreign_code", "loading the file runs code from the package {package} ({names})",
+                          "beim Laden l\u00e4uft Code aus dem Paket {package} ({names})"),
+    "pickle_offen": ("pickle_not_fully_checked", "the pickle data could not be read completely: {reason}",
+                     "die Pickle-Daten lie\u00dfen sich nicht vollst\u00e4ndig lesen: {reason}"),
     "rechner_ollie_ordner": ("trojan_folder", "folder of the ollie trojan: {path}", "Ordner des Trojaners ollie: {path}"),
     "rechner_d_exe": ("trojan_file", "file {path} ({size} bytes, {date})", "Datei {path} ({size} Bytes, {date})"),
     "rechner_registry": ("trojan_registry_key", "registry key {key} (UAC bypass)",
@@ -61,4 +67,4 @@ FINDINGS = {
 VALUES = {"quelle": "source", "art": "kind", "von": "offset", "grund": "reason", "schluessel": "template",
           "muster": "patterns", "anzahl": "count", "zeichen": "character", "regel": "rule", "soll": "expected",
           "ist": "actual", "bloecke": "blocks", "beispiel": "example", "ort": "location", "pfad": "path",
-          "groesse": "size", "datum": "date", "feld": "field"}
+          "groesse": "size", "datum": "date", "feld": "field", "namen": "names", "paket": "package"}

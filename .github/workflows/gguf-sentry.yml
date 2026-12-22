@@ -61,7 +61,7 @@ jobs:
             echo "$TAG ist halb angelegt: das Release von Hand loeschen, dann neu starten"; exit 1
           fi
           gh release create "$TAG" --prerelease --latest=false --target "$ZIEL_COMMIT" \
-            --title "$TAG" --notes "Scans GGUF and ONNX models for malware. Install: pip install <the wheel below>. Docs: gguf-sentry/README.md." \
+            --title "$TAG" --notes "Scans GGUF, ONNX, safetensors and PyTorch models for malware. Install: pip install <the wheel below>. Docs: gguf-sentry/README.md." \
             dist/*.whl dist/gguf-sentry.sha256
 
       # DIE ZWEITE QUELLE wie in qwentts.yml: an mit FORGEJO_AKTIV = "ja".
