@@ -32,3 +32,11 @@ jobs:
 
       - name: Suite
         run: python -m unittest discover -s tests -t . -v
+
+      # gguf-sentry verspricht 3.10; der Rest hier braucht das nicht.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+
+      - name: gguf-sentry unter 3.10
+        run: python -m unittest tests.test_gguf_sentry tests.test_gguf_sentry_scanner tests.test_gguf_sentry_blocklist

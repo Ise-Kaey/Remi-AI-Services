@@ -1,0 +1,64 @@
+# Was fuehren gguf-check und gguf-radar, das die Sperrliste nicht kennt?
+#
+# Taeglich und von Hand. Uebernommen wird nichts: bei Unterschieden steht EIN
+# offenes Issue mit dem Label block-list da, das fortgeschrieben wird und sich schliesst, sobald die
+# Liste oder die Ausnahmen nachgezogen sind. Der Text aus den Quellen steht
+# darin nur im Zaun (gguf-sentry/blocklist/abgleich.py). Bauen die Quellen um, endet der
+# Lauf rot -- nie "nichts Neues".
+#
+# KEIN ${{ }} IN run-ZEILEN: alles geht ueber env (tests/test_gguf_sentry_workflows.py).
+
+name: gguf-sentry-compare
+
+on:
+  schedule:
+    - cron: "43 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: gguf-sentry-compare
+  cancel-in-progress: false
+
+jobs:
+  abgleichen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITEL: "Sperrliste: Neues in den Quellen"
+      LABEL: block-list
+      ROH: https://raw.githubusercontent.com
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Abgleichen
+        run: |
+          curl -fsSL --retry 3 --max-filesize 5000000 -o check.txt "$ROH/nicremo/gguf-check/HEAD/python/gguf_check.py"
+          curl -fsSL --retry 3 --max-filesize 5000000 -o radar.txt "$ROH/Root0ne/gguf-radar/HEAD/rules/gguf_supply_chain_threats.yar"
+          python3 gguf-sentry/blocklist/abgleich.py --check check.txt --radar radar.txt --bericht bericht.md
+
+      - name: Issue
+        run: |
+          # Das Label trennt sie von echten Issues. Wiedergefunden wird das offene
+          # ueber Label UND Titel: wer eine echte Meldung mit dem Label versieht,
+          # soll ihren Text nicht verlieren.
+          gh label create "$LABEL" --color 5319e7 --force \
+            --description "Automatic: the block list differs from its sources"
+          nr=$(gh issue list --state open --label "$LABEL" --limit 100 --json number,title \
+            --jq 'map(select(.title == env.TITEL)) | .[0].number // empty')
+          if [ ! -s bericht.md ]; then
+            if [ -n "$nr" ]; then gh issue close "$nr" --comment "Liste und Quellen stimmen wieder ueberein."; fi
+          elif [ -z "$nr" ]; then
+            gh issue create --title "$TITEL" --label "$LABEL" --body-file bericht.md
+          elif [ "$(gh issue view "$nr" --json body --jq .body | tr -d '\r')" != "$(cat bericht.md)" ]; then
+            gh issue edit "$nr" --body-file bericht.md
+            gh issue comment "$nr" --body "Der Stand oben hat sich geaendert."
+          fi

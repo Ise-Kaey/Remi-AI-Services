@@ -1,0 +1,91 @@
+# Die Sperrliste von gguf-sentry (und Remi AI) -- veroeffentlichen.
+#
+# Ein Push auf main mit geaenderter sperrliste.json IST die Freigabe: pruefen,
+# dann unter dem festen Tag ersetzen. Neuer Inhalt braucht einen neuen "stand"
+# (gguf-sentry/blocklist/pruefen.py). Faellt eine Pruefung durch, endet
+# der Lauf rot, und die alte Liste bleibt stehen.
+#
+# Gelesen wird erst die .sha256 -- darum kommt sie zuletzt hoch.
+#
+# KEIN ${{ }} IN run-ZEILEN: alles geht ueber env (tests/test_gguf_sentry_workflows.py).
+
+name: gguf-sentry-blocklist
+
+on:
+  push:
+    branches: [main]
+    paths: ["gguf-sentry/src/gguf_sentry/sperrliste.json"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: gguf-sentry-blocklist
+  cancel-in-progress: false
+
+jobs:
+  veroeffentlichen:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ZIEL_COMMIT: ${{ github.sha }}
+      TAG: gguf-sentry-blocklist
+      FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Pruefen
+        run: |
+          # Nur "gibt es noch nicht" darf ohne --alt weiter: hakt GitHub, endet
+          # der Lauf rot, statt eine aeltere Liste durchzulassen.
+          alt=()
+          if gh release view "$TAG" --json assets --jq '.assets[].name' > anhaenge.txt 2> fehler.txt; then
+            if grep -qx blocklist.json anhaenge.txt; then
+              gh release download "$TAG" -p blocklist.json -O alt.json
+              alt=(--alt alt.json)
+            fi
+          elif ! grep -qi "release not found" fehler.txt; then
+            cat fehler.txt; exit 1
+          fi
+          python3 gguf-sentry/blocklist/pruefen.py --ziel dist "${alt[@]}"
+
+      - name: Veroeffentlichen
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --latest=false --target "$ZIEL_COMMIT" \
+              --title "gguf-sentry: block list" \
+              --notes "Known malicious models for gguf-sentry and Remi AI. Sources: gguf-check (MIT), gguf-radar (rules CC BY 4.0). Details: gguf-sentry/blocklist/README.md."
+          fi
+          gh release upload "$TAG" gguf-sentry/NOTICE.md --clobber
+          gh release upload "$TAG" dist/blocklist.json --clobber
+          gh release upload "$TAG" dist/blocklist.json.sha256 --clobber
+
+      # DIE ZWEITE QUELLE wie in qwentts.yml: an mit FORGEJO_AKTIV = "ja".
+      # forgejo_release.py vergleicht selbst und holt nach, was ein Lauf mit
+      # unerreichbarem Forgejo liegen liess -- darum auch ohne neuen Inhalt.
+      - name: Forgejo
+        if: vars.FORGEJO_AKTIV == 'ja'
+        continue-on-error: true
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJO_URL: ${{ secrets.FORGEJO_URL }}
+        run: |
+          if [ -z "$FORGEJO_URL" ]; then echo "Secret FORGEJO_URL fehlt"; exit 1; fi
+          sha=$(git ls-remote origin "refs/tags/$TAG" | cut -f1)
+          if [ -z "$sha" ]; then echo "Tag $TAG fehlt bei GitHub"; exit 1; fi
+          rm -rf aktuell && mkdir aktuell
+          gh release download "$TAG" -D aktuell
+          titel=$(gh release view "$TAG" --json name --jq .name)
+          gh release view "$TAG" --json body --jq .body > forgejo_notes.md
+          python3 werkzeug/forgejo_release.py \
+            --api "${FORGEJO_URL%/}/api/v1/repos/$FORGEJO_REPO" \
+            --tag "$TAG" --sha "$sha" --titel "$titel" --notes forgejo_notes.md \
+            --github "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --summe blocklist.json.sha256 aktuell/*

@@ -1,0 +1,78 @@
+# Das Modell der Sprechererkennung von Remi AI -- eine eigene, feste Kopie.
+#
+# Nur von Hand und nur einmal je Tag: der Anbieter hat die Datei am 19.11.2026
+# unter demselben Namen ausgetauscht, und Neuinstallationen scheiterten an der
+# festen Pruefsumme. Gibt es den Tag schon, laedt der Lauf nichts mehr hoch --
+# eine neue Fassung bekommt eine neue Nummer (und Remi AI eine neue Summe).
+#
+# KEIN ${{ }} IN run-ZEILEN: alles geht ueber env (tests/test_sprechermodell_workflow.py).
+
+name: sprechermodell
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sprechermodell
+  cancel-in-progress: false
+
+jobs:
+  kopieren:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ZIEL_COMMIT: ${{ github.sha }}
+      TAG: sprechermodell-1
+      DATEI: 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+      SUMME: 53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b
+      QUELLE: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models
+      FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Veroeffentlichen
+        run: |
+          if fertig=$(gh release view "$TAG" --json isDraft,assets --jq '(.isDraft | not) and (.assets | length == 3)' 2>/dev/null); then
+            if [ "$fertig" = "true" ]; then echo "$TAG steht schon"; exit 0; fi
+            echo "$TAG ist halb angelegt: das Release von Hand loeschen, dann neu starten"; exit 1
+          fi
+          mkdir -p dist
+          curl -fsSL --retry 3 -o "dist/$DATEI" "$QUELLE/$DATEI"
+          echo "$SUMME  $DATEI" > dist/sprechermodell.sha256
+          (cd dist && sha256sum -c sprechermodell.sha256)
+          cp sprechermodell/LICENSE dist/LICENSE
+          gh release create "$TAG" --prerelease --latest=false --target "$ZIEL_COMMIT" \
+            --title "Sprechermodell" --notes-file sprechermodell/README.md \
+            "dist/$DATEI" dist/LICENSE dist/sprechermodell.sha256
+
+      # DIE ZWEITE QUELLE wie in qwentts.yml: an mit FORGEJO_AKTIV = "ja".
+      # forgejo_release.py vergleicht selbst und holt nach, was ein Lauf mit
+      # unerreichbarem Forgejo liegen liess -- darum auch ohne neuen Inhalt.
+      - name: Forgejo
+        if: vars.FORGEJO_AKTIV == 'ja'
+        continue-on-error: true
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJO_URL: ${{ secrets.FORGEJO_URL }}
+        run: |
+          if [ -z "$FORGEJO_URL" ]; then echo "Secret FORGEJO_URL fehlt"; exit 1; fi
+          sha=$(git ls-remote origin "refs/tags/$TAG" | cut -f1)
+          if [ -z "$sha" ]; then echo "Tag $TAG fehlt bei GitHub"; exit 1; fi
+          rm -rf aktuell && mkdir aktuell
+          gh release download "$TAG" -D aktuell
+          titel=$(gh release view "$TAG" --json name --jq .name)
+          gh release view "$TAG" --json body --jq .body > forgejo_notes.md
+          python3 werkzeug/forgejo_release.py \
+            --api "${FORGEJO_URL%/}/api/v1/repos/$FORGEJO_REPO" \
+            --tag "$TAG" --sha "$sha" --titel "$titel" --notes forgejo_notes.md \
+            --github "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --summe sprechermodell.sha256 aktuell/*

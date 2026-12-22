@@ -1,0 +1,56 @@
+{
+  "_hinweis": "Bewusst nicht uebernommen, je Eintrag mit Grund. regeldatei_sha256: zuletzt durchgesehene Fassung der YARA-Regeln von gguf-radar (22.12.2026).",
+  "regeldatei_sha256": "21d1e5a53994d0402a3f4c271eccb12ef09cfebf7f7c5518ebc2e19de4753e87",
+  "ausnahmen": [
+    {
+      "wert": "KNOWN_PUBLISHER_NAMES",
+      "quelle": "gguf-check",
+      "grund": "Liste bekannter Herausgeber, dort nur zur Einordnung eines Pfads -- keine Schadliste"
+    },
+    {
+      "wert": "da22856f95ee24f8ace4ad1ab04acbd818fd6c3042bc3cf8f1d7cc3fa3edcb2b",
+      "quelle": "gguf-check",
+      "grund": "Echtes tor.exe 0.4.9.16, dort nur als Beifang vermerkt; sperrte ein sauberes Programm"
+    },
+    {
+      "wert": "bfnaelmomeimhlpmgjnjophhpkkoljpa",
+      "quelle": "gguf-radar",
+      "grund": "Kennung einer Krypto-Wallet, die der Trojaner bestiehlt: steht nur in seinem Programm, und das erkennen acht andere Signaturen"
+    },
+    {
+      "wert": "nkbihfbeogaeaoehlefnkodbefgpgknn",
+      "quelle": "gguf-radar",
+      "grund": "Kennung einer Krypto-Wallet, die der Trojaner bestiehlt: steht nur in seinem Programm, und das erkennen acht andere Signaturen"
+    },
+    {
+      "wert": "__subclasses__()",
+      "quelle": "gguf-radar",
+      "grund": "Chat-Vorlagen mit Zugriff auf Python-Interna sperrt Remi AI schon selbst (pruefungen.py, VORLAGE_INTERNA)"
+    },
+    {
+      "wert": "__globals__",
+      "quelle": "gguf-radar",
+      "grund": "Chat-Vorlagen mit Zugriff auf Python-Interna sperrt Remi AI schon selbst (pruefungen.py, VORLAGE_INTERNA)"
+    },
+    {
+      "wert": "BuiltinImporter",
+      "quelle": "gguf-radar",
+      "grund": "Chat-Vorlagen mit Zugriff auf Python-Interna sperrt Remi AI schon selbst (pruefungen.py, VORLAGE_INTERNA)"
+    },
+    {
+      "wert": "popen(",
+      "quelle": "gguf-radar",
+      "grund": "Befehl: allein nur auffaellig, mit Python-Interna ein Fund (pruefungen.py, VORLAGE_KOMMANDOS)"
+    },
+    {
+      "wert": "os.system(",
+      "quelle": "gguf-radar",
+      "grund": "Befehl: allein nur auffaellig, mit Python-Interna ein Fund (pruefungen.py, VORLAGE_KOMMANDOS)"
+    },
+    {
+      "wert": "load_module('os')",
+      "quelle": "gguf-radar",
+      "grund": "Befehl: allein nur auffaellig, mit Python-Interna ein Fund (pruefungen.py, VORLAGE_KOMMANDOS)"
+    }
+  ]
+}

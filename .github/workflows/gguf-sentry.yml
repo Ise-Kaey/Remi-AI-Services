@@ -1,0 +1,88 @@
+# gguf-sentry bauen und als Release ablegen.
+#
+# Nur von Hand. Die Version steht in gguf-sentry/src/gguf_sentry/__init__.py. Eine
+# Fassung aendert sich nie: gibt es ihren Tag schon, wird nichts hochgeladen, nur
+# der Forgejo-Schritt laeuft noch. Vor dem Hochladen laeuft das gebaute Rad in
+# einer leeren Umgebung.
+#
+# KEIN ${{ }} IN run-ZEILEN: alles geht ueber env (tests/test_gguf_sentry_workflows.py).
+
+name: gguf-sentry
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: gguf-sentry
+  cancel-in-progress: false
+
+jobs:
+  bauen:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ZIEL_COMMIT: ${{ github.sha }}
+      FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Bauen
+        run: |
+          version=$(python3 -c 'import sys; sys.path.insert(0, "gguf-sentry/src"); import gguf_sentry; print(gguf_sentry.__version__)')
+          echo "TAG=gguf-sentry-v$version" >> "$GITHUB_ENV"
+          python3 -m venv bau
+          bau/bin/pip wheel ./gguf-sentry --no-deps -w dist
+          (cd dist && sha256sum *.whl > gguf-sentry.sha256)
+
+      - name: Probe
+        run: |
+          python3 -m venv leer
+          leer/bin/pip install --no-index dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/leer/bin/gguf-sentry" --version
+          "$GITHUB_WORKSPACE/leer/bin/gguf-sentry" check-url timdedid/qwen3-cyber-uncensored > fund.txt || rc=$?
+          [ "${rc:-0}" = "1" ]
+          grep -q BLOCKED fund.txt
+          "$GITHUB_WORKSPACE/leer/bin/gguf-sentry" computer
+
+      - name: Veroeffentlichen
+        run: |
+          if fertig=$(gh release view "$TAG" --json isDraft,assets --jq '(.isDraft | not) and (.assets | length == 2)' 2>/dev/null); then
+            if [ "$fertig" = "true" ]; then echo "$TAG steht schon -- fuer eine neue Fassung die Version erhoehen"; exit 0; fi
+            echo "$TAG ist halb angelegt: das Release von Hand loeschen, dann neu starten"; exit 1
+          fi
+          gh release create "$TAG" --prerelease --latest=false --target "$ZIEL_COMMIT" \
+            --title "$TAG" --notes "Scans GGUF and ONNX models for malware. Install: pip install <the wheel below>. Docs: gguf-sentry/README.md." \
+            dist/*.whl dist/gguf-sentry.sha256
+
+      # DIE ZWEITE QUELLE wie in qwentts.yml: an mit FORGEJO_AKTIV = "ja".
+      # forgejo_release.py vergleicht selbst und holt nach, was ein Lauf mit
+      # unerreichbarem Forgejo liegen liess -- darum auch ohne neuen Inhalt.
+      - name: Forgejo
+        if: vars.FORGEJO_AKTIV == 'ja'
+        continue-on-error: true
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          FORGEJO_URL: ${{ secrets.FORGEJO_URL }}
+        run: |
+          if [ -z "$FORGEJO_URL" ]; then echo "Secret FORGEJO_URL fehlt"; exit 1; fi
+          sha=$(git ls-remote origin "refs/tags/$TAG" | cut -f1)
+          if [ -z "$sha" ]; then echo "Tag $TAG fehlt bei GitHub"; exit 1; fi
+          rm -rf aktuell && mkdir aktuell
+          gh release download "$TAG" -D aktuell
+          titel=$(gh release view "$TAG" --json name --jq .name)
+          gh release view "$TAG" --json body --jq .body > forgejo_notes.md
+          python3 werkzeug/forgejo_release.py \
+            --api "${FORGEJO_URL%/}/api/v1/repos/$FORGEJO_REPO" \
+            --tag "$TAG" --sha "$sha" --titel "$titel" --notes forgejo_notes.md \
+            --github "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --summe gguf-sentry.sha256 aktuell/*

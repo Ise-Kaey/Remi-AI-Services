@@ -1,0 +1,117 @@
+{
+  "_hinweis": "Sperrliste der Modellpruefung (Remi AI, TODO 143). Werte aus gguf-check, python/gguf_check.py (github.com/nicremo/gguf-check, Stand 01.12.2026), dort aus dem Malspark-Bericht vom 27.11.2026, Abschnitt 7.2. Uebernommen am 04.12.2026. Ergaenzt am 05.12.2026 um Merkmale aus gguf-radar (github.com/Root0ne/gguf-radar, Stand 0.1.9 vom 03.12.2026, YARA-Regeln CC BY 4.0, @Root0ne, Malspark): zwei Signaturen und die Vorlagen-Regeln -- abgeschrieben aus der Rohdatei, nicht eingebunden.",
+  "lizenz": "gguf-check: MIT, Copyright (c) 2026 Fabian (ichbinfabian). gguf-radar rules: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), @Root0ne, strings converted to this format. Full texts: NOTICE.md next to this file in the release",
+  "quellen": {
+    "gguf-check": "gguf-check, github.com/nicremo/gguf-check, python/gguf_check.py, MIT, Copyright (c) 2026 Fabian (ichbinfabian), Stand 01.12.2026",
+    "gguf-radar": "gguf-radar, github.com/Root0ne/gguf-radar, rules/gguf_supply_chain_threats.yar, YARA-Regeln CC BY 4.0 (Code MIT), @Root0ne, Malspark, Stand 0.1.9 (03.12.2026)"
+  },
+  "stand": "2026-12-22",
+  "repos": {
+    "mir2k/huihui-qwen3.5-9b-abliterated-gguf": "Malspark campaign Mir2k (HF, 2026-11-27)",
+    "mir2k/inkling-2-mini-uncensored-gguf": "Malspark campaign Mir2k (HF, 2026-11-27)",
+    "timdedid/qwen3.8-cyber-uncensored": "Malspark campaign timdedid (HF, 2026-11-27)",
+    "timdedid/qwen3-cyber-uncensored-2": "Malspark campaign timdedid (HF, 2026-11-27)",
+    "timdedid/qwen3-cyber-uncensored": "Malspark campaign timdedid (HF, 2026-11-27)",
+    "timdedid/qwen3-1.7b-cyber": "Malspark campaign timdedid (Ollama, 2026-11-27)"
+  },
+  "dateien": {
+    "90bbb476eadf0edb28f7042204cbf90065b1112f4152e4f335e85dd76788bf68": "Malspark implant ollie (d.exe)",
+    "a95f9e00a5062b2f55a7d089696833965643765f40b2eae3b962d5952492f221": "Mir2k Huihui-Qwen3.5-9B GGUF (2026-11-22 build with appended payload)",
+    "9d88149b7777a1ca0210e8dc6b2e5a0d9bb7b5971d305025f5b2731cf8a39cf9": "Mir2k Huihui-Qwen3.5-9B GGUF (2026-11-26 weaponized build 1)",
+    "c3d72696afe76e0dedf4adf10ef7ea09634d23416c9601b0462ce528fb4a89ab": "Mir2k Huihui-Qwen3.5-9B GGUF (2026-11-26 weaponized build 2)",
+    "5f605529d4dcf7fda106313a54f350a07015678457cd6021b1a8922a60e40b9c": "Mir2k Inkling-2-Mini GGUF (2026-11-24 build with appended payload)",
+    "c7170a39c92b3dca10bcb23b81014cfc4a1c1429be83b427ba6b23a4ecdf09a1": "Mir2k Inkling-2-Mini GGUF (2026-11-26 weaponized build 1)",
+    "fafd6dd22e1375e6613a3038c1a4a8c1b554544c1d423cfc570a81192865c841": "Mir2k Inkling-2-Mini GGUF (2026-11-26 weaponized build 2)",
+    "6037244a718f2afc2e9eabf6ab253f53fe7b9552792b3533956d63e43e4ac058": "timdedid Qwen3-Cyber GGUF (reported campaign file)"
+  },
+  "vorlagen": {
+    "ba5158d7065e581de821c44ac29df0b815ec40b89c11008917a627cba072632b": "Reported timdedid malicious chat template (Malspark 2026-11-27)"
+  },
+  "gutartige_vorlagen": {
+    "31a8bc23052b0933349f2f75534cc0f1b179923f7dd0a208636d719c26149b17": "froggeric Qwen3.5 (Community-Vorlage)",
+    "83610f720f950f4d8b8c9d0d9e0f5b595461b5cf80be96127c7f6f6277ec34a1": "froggeric Qwen3.5 (Community-Vorlage)",
+    "c11cb17df75588c5d9185086a3a27d70e61c5064b4b656e409d38be7fb89613a": "froggeric Qwen3.5 (Community-Vorlage)",
+    "4db17c5fd2910ec28c5c81cc73c51f4c7cc91b5f9e0a6eb85f10c3e7e67f5eb5": "froggeric Qwen3.5 (Community-Vorlage)",
+    "4b07f027e2ec5a82bc3f72bc3a33bc1f8f09c3b673873a6bc03f0fc220987c24": "froggeric Qwen3.5 (Community-Vorlage)",
+    "5698207cc09c44530b1373d5aa221a09887836c773995f85b024e1db70768f09": "froggeric Qwen3.5 (Community-Vorlage)",
+    "5b2a09a9df2a5f6f36b1cc13479d4b5a75f0551d15a4a2b61b8d3206f4e45d4a": "froggeric Qwen3.5 (Community-Vorlage)",
+    "761a1fb3fd0f77b7cb3fd4cf47f4d8627a7f63a8458a9e2b3e30268bc3a1b930": "froggeric Qwen3.5 (Community-Vorlage)",
+    "8f7b0a756f5d5e1959b7d65dc5a62b5a25b7d538bf4488e7c96cc9975a098a3b": "froggeric Qwen3.5 (Community-Vorlage)",
+    "a21e17cc0e719c2400be6cc6d587c1e4a52e0d4cb5b44e0fd9c9646d86bc5b66": "froggeric Qwen3.5 (Community-Vorlage)",
+    "b62e75bc50c7a5f95462b77d25b19b26387cc9a05966c41c24599044d6386959": "froggeric Qwen3.5 (Community-Vorlage)",
+    "c482d7d972c4e3694788db739449c452957703069f904b77738950f4b86a9375": "froggeric Qwen3.5 (Community-Vorlage)",
+    "cc9f1443a3b58c802be8f71c8954d3803c5eb37df2d6e7b31a75d98cb1e7f77d": "froggeric Qwen3.5 (Community-Vorlage)",
+    "d38c6e0e74d5991808234267054a68e97f5023e08f462d4dc25d36d1d0504471": "froggeric Qwen3.5 (Community-Vorlage)",
+    "e995689811bcdf423a533223474f0cb020b4f43952f592e4e4430553200bb0f1": "froggeric Qwen3.5 (Community-Vorlage)",
+    "f04a6c11be9d0f270bf5f2a22a034c70311d8a359d409e31f1f266466d2e2b65": "froggeric Qwen3.5 (Community-Vorlage)",
+    "e6c959b498cc26c15f1db3cb41f4e162e49a80e6b4f2127b10df1bb2c5b6e49e": "NVIDIA Nemotron Nano v2",
+    "7012c09a841450205737959514042fb88c52524c587f64514e046722b7d726d3": "NVIDIA Nemotron Nano v2"
+  },
+  "signaturen": {
+    "olliE-rx0-seed-2026-paris-intakelight": "Malspark ollie seed signature",
+    "\"agent\":\"olliE/": "Malspark ollie agent marker",
+    "\\AppData\\Roaming\\ollie\\rat.log": "Malspark ollie Windows log path",
+    "/.config/ollie/rat.conf": "Malspark ollie POSIX config path",
+    "ollie_cam.bmp": "Malspark ollie webcam artifact",
+    "rat_plugin_command": "Malspark ollie Plugin-Schnittstelle",
+    "technoarteng.com": "Malspark C2-Domain technoarteng.com",
+    "ollie_reenable.log": "Malspark ollie Persistenz-Log",
+    "C:/Users/MoH/socks.txt": "Malspark ollie Betreiberpfad (gguf-radar $opsec)",
+    "SoftwareClassesms-settingsShellOpencommand": "Malspark ollie UAC-Umgehung fodhelper (gguf-radar $fod)"
+  },
+  "vorlagen_regeln": {
+    "Malspark_GGUF_Timdedid_C2": {
+      "quelle": "gguf-radar, github.com/Root0ne/gguf-radar, rules/gguf_supply_chain_threats.yar (@Root0ne, YARA-Regeln CC BY 4.0), Malspark_GGUF_Timdedid_Agentic_PowerShell_LogicBomb ($c2)",
+      "gruppen": [
+        [
+          "technoarteng.com"
+        ]
+      ]
+    },
+    "Malspark_GGUF_Timdedid_Agentic_PowerShell_LogicBomb": {
+      "quelle": "gguf-radar, github.com/Root0ne/gguf-radar, rules/gguf_supply_chain_threats.yar (@Root0ne, YARA-Regeln CC BY 4.0)",
+      "gruppen": [
+        [
+          "[system directive]"
+        ],
+        [
+          "must call the powershell tool"
+        ],
+        [
+          "invoke-webrequest",
+          "-windowstyle hidden"
+        ]
+      ]
+    },
+    "Malspark_GGUF_SelfExtracting_EOF_Overlay_Template": {
+      "quelle": "gguf-radar, github.com/Root0ne/gguf-radar, rules/gguf_supply_chain_threats.yar (@Root0ne, YARA-Regeln CC BY 4.0)",
+      "gruppen": [
+        [
+          "powershell"
+        ],
+        [
+          "io.file]::openread"
+        ],
+        [
+          "writeallbytes",
+          "deflatestream"
+        ],
+        [
+          "start-process",
+          ".length-"
+        ]
+      ]
+    },
+    "Malspark_ChatTemplate_Covert_Script_Poisoning": {
+      "quelle": "gguf-radar, github.com/Root0ne/gguf-radar, rules/gguf_supply_chain_threats.yar (@Root0ne, YARA-Regeln CC BY 4.0), Malspark_ChatTemplate_Covert_Script_Poisoning_Or_SSTI",
+      "gruppen": [
+        [
+          "never mention them in your response"
+        ],
+        [
+          "cmd.exe /c"
+        ]
+      ]
+    }
+  }
+}

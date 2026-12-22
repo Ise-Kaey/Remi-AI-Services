@@ -64,7 +64,10 @@ jobs:
             echo "== $tag"
             # Nur Dienst-Releases: <dienst>-<commit7|version>[-b<bau>]-<system>.
             if ! [[ "$tag" =~ ^[a-z0-9]+-([0-9a-f]{7}|[0-9]+\.[0-9]+)(-b[0-9]+)?-[a-z]+$ ]]; then
-              echo "kein Dienst-Tag, uebersprungen: $tag"; fehler=1; continue
+              # laender, gguf-sentry-*, sprechermodell-1: ihre Workflows spiegeln selbst.
+              echo "kein Dienst-Tag, uebersprungen: $tag"
+              if [ -n "$TAG_WAHL" ]; then fehler=1; fi
+              continue
             fi
             sha=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
             if [ -z "$sha" ]; then echo "Tag $tag fehlt bei GitHub"; fehler=1; continue; fi

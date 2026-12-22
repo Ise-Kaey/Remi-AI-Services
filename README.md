@@ -71,14 +71,24 @@ Details, measurements and known limits are in [llamacpp/README.md](llamacpp/READ
 
 Details and known limits are in [postgresql/README.md](postgresql/README.md).
 
+## Tools
+
+**[gguf-sentry](gguf-sentry/README.md)** scans GGUF and ONNX models for malware
+without loading them: hidden programs at the end of the file, chat templates
+that break out of their sandbox, known malicious models. Pure Python, no
+dependencies, MIT. How to make it scan automatically in your own project:
+[gguf-sentry/docs/integration.md](gguf-sentry/docs/integration.md).
+
 ## Data
 
 | Data | What it is | Source | Licence | Release |
 |---|---|---|---|---|
 | [laender](laender/README.md) | IP ranges to country code (IPv4 and IPv6), for the country bans of Remi AI | [sapics/ip-location-db](https://github.com/sapics/ip-location-db), `user-country` | PDDL 1.0 (public domain) | `laender`, renewed weekly |
+| [gguf-sentry: block list](gguf-sentry/blocklist/README.md) | Known malicious models, for gguf-sentry and Remi AI | [gguf-check](https://github.com/nicremo/gguf-check), [gguf-radar](https://github.com/Root0ne/gguf-radar) | MIT, CC BY 4.0 (rules) | `gguf-sentry-blocklist` |
+| [sprechermodell](sprechermodell/README.md) | Model of the voice recognition, a fixed copy | [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), 3D-Speaker CAM++ | Apache 2.0 | `sprechermodell-1` |
 
-Unlike the services, this is a mirror: the files are checked
-([laender/pruefen.py](laender/pruefen.py)) and packed, never changed.
+Unlike the services, `laender` and `sprechermodell` are mirrors: the files are
+checked and passed on, never changed. The block list is maintained here.
 
 ## How releases work
 

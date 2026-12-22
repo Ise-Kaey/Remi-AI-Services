@@ -72,14 +72,24 @@ Einzelheiten, Messwerte und bekannte Grenzen stehen in [llamacpp/README.de.md](l
 
 Einzelheiten und bekannte Grenzen stehen in [postgresql/README.de.md](postgresql/README.de.md).
 
+## Werkzeuge
+
+**[gguf-sentry](gguf-sentry/README.de.md)** prüft GGUF- und ONNX-Modelle auf
+Schadcode, ohne sie zu laden: versteckte Programme am Dateiende, Chat-Vorlagen,
+die aus ihrer Sandbox ausbrechen, bekannte Schadmodelle. Reines Python, keine
+weiteren Pakete, MIT. Wie es in deinem Projekt von selbst prüft, steht in
+[gguf-sentry/docs/integration.de.md](gguf-sentry/docs/integration.de.md).
+
 ## Daten
 
 | Daten | Was sie sind | Quelle | Lizenz | Release |
 |---|---|---|---|---|
 | [laender](laender/README.md) | IP-Bereiche zu Ländercode (IPv4 und IPv6), für die Ländersperren von Remi AI | [sapics/ip-location-db](https://github.com/sapics/ip-location-db), `user-country` | PDDL 1.0 (gemeinfrei) | `laender`, wöchentlich erneuert |
+| [gguf-sentry: Sperrliste](gguf-sentry/blocklist/README.md) | Bekannte Schadmodelle, für gguf-sentry und Remi AI | [gguf-check](https://github.com/nicremo/gguf-check), [gguf-radar](https://github.com/Root0ne/gguf-radar) | MIT, CC BY 4.0 (Regeln) | `gguf-sentry-blocklist` |
+| [sprechermodell](sprechermodell/README.md) | Modell der Sprechererkennung, eine feste Kopie | [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), 3D-Speaker CAM++ | Apache 2.0 | `sprechermodell-1` |
 
-Anders als die Dienste ist das ein Spiegel: die Dateien werden geprüft
-([laender/pruefen.py](laender/pruefen.py)) und gepackt, nie verändert.
+Anders als die Dienste sind `laender` und `sprechermodell` Spiegel: die Dateien
+werden geprüft und weitergereicht, nie verändert. Die Sperrliste wird hier gepflegt.
 
 ## Wie die Releases aufgebaut sind
 
