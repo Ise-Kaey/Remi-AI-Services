@@ -167,6 +167,13 @@ class TestAbgleich(unittest.TestCase):
                        liste=dict(LISTE, gutartige_vorlagen={h: "harmlos"}))["neu"]
         self.assertIn(("vorlagen", h), {(e["art"], e["wert"]) for e in neu})
 
+    def test_gutartiges_nur_bei_widerspruch(self):
+        # Ein gutartiger Eintrag schaltet die Pruefung ab -- nur melden, was wir sperren.
+        check = CHECK.replace("KNOWN_BENIGN_TEMPLATE_SHA256 = {}",
+                              'KNOWN_BENIGN_TEMPLATE_SHA256 = {"%s": "x", "%s": "y"}' % (H % 7, H % 8))
+        neu = self.neu(check=check, liste=dict(LISTE, vorlagen={H % 7: "boese"}))["neu"]
+        self.assertEqual([e["wert"] for e in neu if e["art"] == "gutartige_vorlagen"], [H % 7])
+
     def test_bericht_passt_in_ein_issue(self):
         text = abgleich.bericht({"neu": [{"art": "repos", "wert": "a/%05d" % i, "text": "x" * 80, "quelle": "q"}
                                          for i in range(2000)], "weg": [], "regeln_geaendert": False})

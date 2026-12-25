@@ -86,8 +86,12 @@ def vergleichen(check: str, yar: str, liste: dict, ausnahmen: dict) -> dict:
     woerter |= {w.lower() for r in liste["vorlagen_regeln"].values() for g in r["gruppen"] for w in g}
 
     def bekannt(e) -> bool:
+        # Ein gutartiger Eintrag schaltet unsere Pruefung ab. Gebraucht wird er nur bei
+        # Fehlalarm; gemeldet wird er, wenn wir dieselbe Vorlage sperren.
+        if e["art"] == "gutartige_vorlagen":
+            return e["wert"] not in liste["vorlagen"]
         # Hashes und Repos JE FELD: dort boese und bei uns gutartig ist die wichtigste Meldung.
-        hier = woerter if e["art"] not in ("repos", "dateien", "vorlagen", "gutartige_vorlagen") else liste[e["art"]]
+        hier = woerter if e["art"] not in ("repos", "dateien", "vorlagen") else liste[e["art"]]
         return e["wert"].lower() in ausgenommen or e["wert"].lower() in hier
     werte = {e["wert"].lower() for e in dort}
     return {"neu": [e for e in dort if not bekannt(e)],
