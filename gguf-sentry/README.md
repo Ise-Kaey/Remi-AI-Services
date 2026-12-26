@@ -173,5 +173,5 @@ the model, do not upload it.
 
 MIT, see [LICENSE](LICENSE). The block list contains rules under CC BY 4.0; the
 sources of the list and the checks are in [NOTICE.md](NOTICE.md). gguf-sentry comes from
-[Remi AI](https://github.com/Ise-Kaey/Remi-AI-Stream-Companion), which uses the
+[Remi AI](https://github.com/Ise-Kaey/Remi-AI), which uses the
 same code.

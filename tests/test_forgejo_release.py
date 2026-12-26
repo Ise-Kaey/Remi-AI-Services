@@ -343,7 +343,7 @@ class TestVeroeffentlichen(_Fall):
         self.assertEqual(v.call_args.kwargs["summe"], "x.sha256")
 
 
-GH = "https://github.com/Ise-Kaey/Remi-AI-Stream-Companion"
+GH = "https://github.com/Ise-Kaey/Remi-AI"
 FUSS = ("**Stand:** `v` · Commit [`aaaaaaa`](%s/commit/%s) · 2026-11-30\n"
         "Alle Änderungen im Detail: [CHANGELOG](%s/blob/%s/CHANGELOG.md)"
         % (GH, SHA, GH, SHA))

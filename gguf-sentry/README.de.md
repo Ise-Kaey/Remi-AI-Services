@@ -180,5 +180,5 @@ Modell verlinken, nicht hochladen.
 
 MIT, siehe [LICENSE](LICENSE). Die Sperrliste enthält Regeln unter CC BY 4.0; die
 Quellen der Liste und der Prüfungen stehen in [NOTICE.md](NOTICE.md). gguf-sentry stammt aus
-[Remi AI](https://github.com/Ise-Kaey/Remi-AI-Stream-Companion), das denselben
+[Remi AI](https://github.com/Ise-Kaey/Remi-AI), das denselben
 Code benutzt.
