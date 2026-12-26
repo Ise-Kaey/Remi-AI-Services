@@ -22,7 +22,7 @@ from tests import _laden
 rad = _laden("llamacpp_rad", "llamacpp", "rad.py")
 bau = _laden("llamacpp_bau_r", "llamacpp", "bau.py")
 
-VERSION = "0.3.38+prism.b12303.ba8becb.cpu.b1"
+VERSION = "0.3.38+prism.b12397.30256a2.cpu.b1"
 
 
 def _datei(ordner: str, name: str, inhalt: bytes) -> str:
@@ -54,7 +54,7 @@ class TestMetadata(unittest.TestCase):
         self.assertNotIn("Provides-Extra", text)
 
     def test_cuda_laufzeit_nur_als_extra(self):
-        text = rad.metadata("0.3.38+prism.b12303.ba8becb.cu128.b1", cuda=True)
+        text = rad.metadata("0.3.38+prism.b12397.30256a2.cu128.b1", cuda=True)
         zeilen = text.splitlines()
         self.assertIn("Provides-Extra: cuda", zeilen)
         self.assertIn('Requires-Dist: nvidia-cuda-runtime-cu12; extra == "cuda"', zeilen)
@@ -197,16 +197,16 @@ class TestLibDateien(_Ordner):
     def test_lib_dateien_linux_unter_soname(self):
         # Kopien statt Links (wie nach einem Auspacken ohne Links): der Name
         # entscheidet. libllama unter dem Namen, den ctypes oeffnet.
-        self._anlegen("libllama.so", "libllama.so.0", "libllama.so.0.0.12303",
+        self._anlegen("libllama.so", "libllama.so.0", "libllama.so.0.0.12397",
                       "libggml.so", "libggml.so.0", "libggml.so.0.9.4",
-                      "libggml-cpu-haswell.so", "libmtmd.so.0", "libmtmd.so.0.0.12303",
+                      "libggml-cpu-haswell.so", "libmtmd.so.0", "libmtmd.so.0.0.12397",
                       "libgomp.so.1", "llama-server", "libllama-common.so.0")
         self.assertEqual(sorted(bau.lib_dateien(self.tmp, "linux-cpu")),
                          ["libggml-cpu-haswell.so", "libggml.so.0", "libgomp.so.1",
                           "libllama.so", "libmtmd.so.0"])
 
     def test_lib_dateien_macos(self):
-        self._anlegen("libllama.dylib", "libllama.0.dylib", "libllama.0.0.12303.dylib",
+        self._anlegen("libllama.dylib", "libllama.0.dylib", "libllama.0.0.12397.dylib",
                       "libggml.dylib", "libggml.0.dylib", "libggml.0.9.4.dylib",
                       "libggml-metal.0.dylib", "llama-server")
         self.assertEqual(sorted(bau.lib_dateien(self.tmp, "macos-arm64")),
@@ -242,7 +242,7 @@ class TestPrismPakete(unittest.TestCase):
     def test_prism_url(self):
         self.assertEqual(bau.prism_url("win-vulkan"),
                          "https://github.com/PrismML-Eng/llama.cpp/releases/download/"
-                         "prism-b12303-ba8becb/llama-prism-b12303-ba8becb-bin-win-vulkan-x64.zip")
+                         "prism-b12397-30256a2/llama-prism-b12397-30256a2-bin-win-vulkan-x64.zip")
 
 
 class TestPrismLaden(_Ordner):

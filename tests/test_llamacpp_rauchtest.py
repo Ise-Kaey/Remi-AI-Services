@@ -76,21 +76,49 @@ class TestParameterBau2(unittest.TestCase):
     def test_alle_da(self):
         class Llama:
             def __init__(self, model_path, *, n_cpu_moe=0, tensor_overrides=None, lazy_mode=None,
-                         moe_cache_mib=0, ple_path=None, special_ausgeben=False, **kwargs):
+                         moe_cache_mib=0, ple_path=None, special_ausgeben=False, modell_von=None,
+                         **kwargs):
                 pass
         self.assertEqual(rauchtest.parameter_funde(Llama), [])
 
     def test_einer_fehlt(self):
         class Llama:
             def __init__(self, model_path, *, n_cpu_moe=0, tensor_overrides=None, lazy_mode=None,
-                         moe_cache_mib=0, special_ausgeben=False, **kwargs):
+                         moe_cache_mib=0, special_ausgeben=False, modell_von=None, **kwargs):
                 pass
         funde = rauchtest.parameter_funde(Llama)
         self.assertEqual(len(funde), 1)
         self.assertIn("ple_path", funde[0])
 
     def test_namen_wie_in_der_bindung(self):
-        self.assertEqual(set(rauchtest.PARAMETER_BAU2), set(TestBindungBau2.NEU))
+        self.assertEqual(set(rauchtest.EIGENE_PARAMETER), set(TestBindungBau2.NEU) | {"modell_von"})
+
+
+class TestGeteilt(unittest.TestCase):
+    """Ein Rad ohne modell_von schluckte den Namen ueber **kwargs und luede
+    die Gewichte still ein zweites Mal."""
+
+    def _klasse(self, teilt):
+        class Llama:
+            def __init__(self, model_path, modell_von=None, **kwargs):
+                self._model = modell_von._model if modell_von and teilt else object()
+
+            def close(self):
+                pass
+        return Llama
+
+    def test_geteilt_ist_kein_fund(self):
+        K = self._klasse(True)
+        self.assertEqual(rauchtest.geteilt_funde(K, K("m"), "m", lambda llm: "Paris", "Paris"), [])
+
+    def test_zweimal_geladen_ist_ein_fund(self):
+        K = self._klasse(False)
+        self.assertIn("modell_von", rauchtest.geteilt_funde(
+            K, K("m"), "m", lambda llm: "Paris", "Paris")[0])
+
+    def test_andere_antwort_ist_ein_fund(self):
+        K = self._klasse(True)
+        self.assertTrue(rauchtest.geteilt_funde(K, K("m"), "m", lambda llm: "Rom", "Paris"))
 
 
 class TestGpu(unittest.TestCase):
@@ -316,6 +344,46 @@ class TestNegativeWerte(unittest.TestCase):
     def test_null_ist_erlaubt(self):
         # bis zum Modellpfad: die Werte selbst sind in Ordnung
         self.assertIn("Model path does not exist", self._fehler(n_cpu_moe=0, moe_cache_mib=0))
+
+
+class TestGeteiltesModell(TestNegativeWerte):
+    """Llama(modell_von=...): dieselben Gewichte, eigener Kontext. Geladen
+    wird einmal, freigegeben mit der LETZTEN Instanz -- in jeder Reihenfolge."""
+
+    test_negativ_ist_ein_fehler = test_null_ist_erlaubt = None  # nur setUp geerbt
+
+    def _modell(self):
+        import importlib
+        intern = importlib.import_module("llama_cpp._internals")
+        frei = mock.Mock()
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(intern.llama_cpp, "llama_model_free", frei, create=True).start()
+        with tempfile.NamedTemporaryFile(suffix=".gguf", delete=False) as f:
+            self.addCleanup(os.remove, f.name)
+        return intern.LlamaModel(path_model=f.name, params=None, verbose=True), frei
+
+    def test_erst_die_letzte_instanz_gibt_frei(self):
+        modell, frei = self._modell()
+        self.assertIs(modell.mitnutzen(), modell)
+        modell.close()
+        frei.assert_not_called()
+        modell.close()
+        frei.assert_called_once()
+
+    def test_nach_dem_freigeben_kein_mitnutzen(self):
+        modell, _ = self._modell()
+        modell.close()
+        with self.assertRaises(ValueError):
+            modell.mitnutzen()
+
+    def test_andere_datei_ist_ein_fehler(self):
+        modell, _ = self._modell()
+        with tempfile.NamedTemporaryFile(suffix=".gguf", delete=False) as f:
+            self.addCleanup(os.remove, f.name)
+        geber = types.SimpleNamespace(model_path=modell.path_model, _model=modell)
+        with self.assertRaisesRegex(ValueError, "modell_von"):
+            self.Llama(f.name, verbose=False, modell_von=geber)
+        self.assertEqual(modell._nutzer, 1)
 
 
 class TestVenvProbe(unittest.TestCase):

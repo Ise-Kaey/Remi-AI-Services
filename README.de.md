@@ -18,7 +18,7 @@ PrismMLs `llama.h` passt; der C++-Quellcode bleibt unverändert.
 | Dienst | Was er ist | Upstream | Quelle hier | Releases |
 |---|---|---|---|---|
 | [qwentts](qwentts/README.de.md) | `tts-server` und `qwen-tts`: Qwen3-TTS lokal, mit OpenAI-kompatibler HTTP-Schnittstelle, Stimmklon und Stimmentwurf | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
-| [llamacpp](llamacpp/README.de.md) | llama-cpp-python-Rad mit PrismMLs llama.cpp (Bonsai-Typen PQ2_0 u. a.) und `llama-server` aus demselben Bau | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-ba8becb-b2-windows`, `-linux`, `-macos` |
+| [llamacpp](llamacpp/README.de.md) | llama-cpp-python-Rad mit PrismMLs llama.cpp (Bonsai-Typen PQ2_0 u. a.) und `llama-server` aus demselben Bau | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-30256a2-b1-windows`, `-linux`, `-macos` |
 | [postgresql](postgresql/README.de.md) | PostgreSQL, nur der Kern: auspacken und starten, ohne Installer und ohne Systemdienst | [postgresql.org](https://www.postgresql.org) | [`postgresql/quelle/`](postgresql/quelle) | `postgresql-18.7-b1-windows`, `-linux`, `-macos` |
 
 ### Was die Programme können
@@ -41,7 +41,7 @@ PrismMLs `llama.h` passt; der C++-Quellcode bleibt unverändert.
 
 Einzelheiten, Messwerte und bekannte Grenzen stehen in [qwentts/README.de.md](qwentts/README.de.md).
 
-**llamacpp** (PrismMLs llama.cpp `ba8becb`, Build 12303; llama-cpp-python 0.3.38):
+**llamacpp** (PrismMLs llama.cpp `30256a2`, Build 12397; llama-cpp-python 0.3.38):
 
 - Rechnet die Quantisierungstypen der Bonsai-Modelle (PQ2_0, PTQ1_0, PQ1_0)
   richtig, dazu die gewöhnlichen GGUF-Typen. Upstream-llama.cpp kennt sie

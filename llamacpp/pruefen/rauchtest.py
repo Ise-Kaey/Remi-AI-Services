@@ -15,15 +15,15 @@ Drei Stufen:
   2. Rauchtest: eine feste Frage, gierig beantwortet. "Laden ist nicht
      rechnen": ein falsch rechnender Typ (PQ2_0) laedt, liefert aber
      Wortsalat.
-  3. Parameter aus Bau 2: Llama kennt sie (parameter_funde, schon im
+  3. Eigene Parameter: Llama kennt sie (parameter_funde, schon im
      Selbsttest), geladen mit n_cpu_moe und tensor_overrides, danach
-     special_ausgeben (sonderzeichen_funde).
+     special_ausgeben (sonderzeichen_funde) und modell_von (geteilt_funde).
 
 Ausgabe: EINE JSON-Zeile {"version", "system_info", "vorgaben", "antwort",
 "richtig", "tokens_je_s"}. Rueckgabe 0 nur, wenn alles stimmt.
 
 Nur Standardbibliothek und llama_cpp aus der venv. Die Vorgabewerte sind
-die von PrismMLs llama-context.cpp/llama-model.cpp (prism-b12303-ba8becb).
+die von PrismMLs llama-context.cpp/llama-model.cpp (prism-b12397-30256a2).
 """
 import argparse
 import json
@@ -141,9 +141,9 @@ def gpu_funde(liste, gpu_schichten: int) -> list:
     return []
 
 
-#: Die Parameter aus Bau 2 an Llama(...).
-PARAMETER_BAU2 = ("n_cpu_moe", "tensor_overrides", "lazy_mode", "moe_cache_mib",
-                  "ple_path", "special_ausgeben")
+#: Die eigenen Parameter an Llama(...).
+EIGENE_PARAMETER = ("n_cpu_moe", "tensor_overrides", "lazy_mode", "moe_cache_mib",
+                    "ple_path", "special_ausgeben", "modell_von")
 
 
 def parameter_funde(llama_klasse) -> list:
@@ -153,14 +153,14 @@ def parameter_funde(llama_klasse) -> list:
     import inspect
 
     bekannt = inspect.signature(llama_klasse.__init__).parameters
-    fehlt = [n for n in PARAMETER_BAU2 if n not in bekannt]
+    fehlt = [n for n in EIGENE_PARAMETER if n not in bekannt]
     return ["Llama kennt nicht: %s" % ", ".join(fehlt)] if fehlt else []
 
 
 def sonderzeichen_funde(llm) -> list:
-    """special_ausgeben (ab Bau 2): das Ende-Token steht nur im Text, wenn
+    """special_ausgeben (ab ba8becb-b2): das Ende-Token steht nur im Text, wenn
     eingeschaltet -- sonst fiele Qwen4s </think> still weg. Ein Rad ohne den
-    Parameter (Bau 1) faellt hier auf."""
+    Parameter faellt hier auf."""
     eog = llm.token_eos()
     aus = llm.detokenize([eog])
     llm.special_ausgeben = True
@@ -171,6 +171,21 @@ def sonderzeichen_funde(llm) -> list:
     if aus or not an:
         return ["special_ausgeben wirkt nicht (aus=%r, an=%r)" % (aus, an)]
     return []
+
+
+def geteilt_funde(llama_klasse, llm, modell: str, fragen, erwartet: str) -> list:
+    """modell_von: eine zweite Instanz auf denselben Gewichten antwortet
+    dasselbe -- auch noch, wenn die erste schon geschlossen ist. Schliesst
+    ``llm``."""
+    zweite = llama_klasse(model_path=modell, n_ctx=512, seed=0, verbose=False, modell_von=llm)
+    try:
+        if zweite._model is not llm._model:
+            return ["modell_von wirkt nicht: das Modell wurde zweimal geladen"]
+        llm.close()
+        text = fragen(zweite)
+    finally:
+        zweite.close()
+    return [] if text == erwartet else ["modell_von: %r statt %r" % (text, erwartet)]
 
 
 def antworten(llm, frage: str, max_tokens: int):
@@ -228,7 +243,7 @@ def main(argv=None) -> int:
         print(json.dumps(ergebnis, ensure_ascii=False))
         return 0 if not funde else 1
 
-    # n_cpu_moe und tensor_overrides (ab Bau 2) belegen das Override-Feld der
+    # n_cpu_moe und tensor_overrides (ab ba8becb-b2) belegen das Override-Feld der
     # Modellparameter; ein falsch gebautes Feld liesse das Laden scheitern.
     # Beim dichten Rauchmodell passt das MoE-Muster nichts, output_norm ist
     # winzig -- die Antwort bleibt dieselbe.
@@ -238,7 +253,8 @@ def main(argv=None) -> int:
     anfang = time.perf_counter()
     text, tokens = antworten(llm, FRAGE, a.max_tokens)
     dauer = time.perf_counter() - anfang
-    funde = sonderzeichen_funde(llm)
+    funde = sonderzeichen_funde(llm) + geteilt_funde(
+        llama_cpp.Llama, llm, a.modell, lambda m: antworten(m, FRAGE, a.max_tokens)[0], text)
     ergebnis.update(antwort=text, richtig=antwort_richtig(text) and not funde,
                     tokens_je_s=round(tokens / dauer, 1) if dauer > 0 else 0.0)
     if funde:

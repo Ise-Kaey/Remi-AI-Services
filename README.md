@@ -16,7 +16,7 @@ One exception: the Python binding of **llamacpp** carries one documented patch
 | Service | What it is | Upstream | Source here | Releases |
 |---|---|---|---|---|
 | [qwentts](qwentts/README.md) | `tts-server` and `qwen-tts`: local Qwen3-TTS text-to-speech with an OpenAI-compatible HTTP API, voice cloning and voice design | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
-| [llamacpp](llamacpp/README.md) | llama-cpp-python wheel with PrismML's llama.cpp (Bonsai types PQ2_0 and others) and `llama-server` from the same build | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-ba8becb-b2-windows`, `-linux`, `-macos` |
+| [llamacpp](llamacpp/README.md) | llama-cpp-python wheel with PrismML's llama.cpp (Bonsai types PQ2_0 and others) and `llama-server` from the same build | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-30256a2-b1-windows`, `-linux`, `-macos` |
 | [postgresql](postgresql/README.md) | PostgreSQL, core only: unpack and start, no installer and no system service | [postgresql.org](https://www.postgresql.org) | [`postgresql/quelle/`](postgresql/quelle) | `postgresql-18.7-b1-windows`, `-linux`, `-macos` |
 
 ### What the binaries can do
@@ -39,7 +39,7 @@ One exception: the Python binding of **llamacpp** carries one documented patch
 
 Details, measurements and known limits are in [qwentts/README.md](qwentts/README.md).
 
-**llamacpp** (PrismML's llama.cpp `ba8becb`, build 12303; llama-cpp-python 0.3.38):
+**llamacpp** (PrismML's llama.cpp `30256a2`, build 12397; llama-cpp-python 0.3.38):
 
 - Computes the quantisation types of the Bonsai models (PQ2_0, PTQ1_0, PQ1_0)
   correctly, as well as the usual GGUF types. Upstream llama.cpp either does

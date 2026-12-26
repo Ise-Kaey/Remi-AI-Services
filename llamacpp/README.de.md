@@ -4,7 +4,7 @@
 
 Ein Rad von [llama-cpp-python](https://github.com/abetlen/llama-cpp-python),
 dessen Bibliotheken aus [PrismMLs llama.cpp](https://github.com/PrismML-Eng/llama.cpp)
-stammen (Release `prism-b12303-ba8becb`). Nur PrismMLs Fork rechnet die
+stammen (Release `prism-b12397-30256a2`). Nur PrismMLs Fork rechnet die
 Quantisierungstypen der Bonsai-Modelle (PQ2_0, PTQ1_0, PQ1_0) richtig.
 Upstream-llama.cpp kennt sie nicht oder lädt sie und liefert ohne Warnung
 Wortsalat.
@@ -19,10 +19,11 @@ aus EINEM CMake-Lauf: beide tragen byte-gleich dieselben Bibliotheken.
 | 1 | Räder aus PrismMLs fertigen Release-Paketen plus gepatchter Bindung: Messräder (Bau 0) | keine, nur Artefakte des Workflow-Laufs |
 | 2 | Eigener CMake-Bau aus [`quelle/`](quelle), Server-Archiv und Rad aus einem Bau | `llamacpp-ba8becb-b1-windows`, `-linux`, `-macos` |
 | 3 | Bau 2: drei Patches aus Upstream-llama.cpp auf `quelle/`, weitere Parameter im Rad | `llamacpp-ba8becb-b2-windows`, `-linux`, `-macos` |
+| 4 | Neuer PrismML-Stand vom 24.12.2026, dieselben Patches; mehrere Instanzen teilen ein Modell (`modell_von`) | `llamacpp-30256a2-b1-windows`, `-linux`, `-macos` |
 
-## Bau 2
+## Patches auf quelle/
 
-`quelle/` bleibt PrismMLs `ba8becb`. Vor dem CMake-Lauf kopiert
+`quelle/` ist unverändert PrismMLs Stand. Vor dem CMake-Lauf kopiert
 `bau.py --packen` sie und wendet die Patches aus [`patches/`](patches) mit
 `git apply` an. Jeder Patch nennt im Kopf seinen Upstream-Commit und was an
 PrismMLs Code angepasst werden musste.
@@ -70,14 +71,14 @@ Server-Archiv: `llamacpp-<commit7>-b<bau>-<variante>.zip` (Windows) bzw.
 MSVC-Laufzeit, unter Linux `libgomp`, `LICENSE-*`, `HINWEIS.txt` und
 `.manifest.json` mit der Prüfsumme jeder Datei. Keine symbolischen Links.
 
-Radname: `llama_cpp_python-0.3.38+prism.b12303.ba8becb.<art>.b<bau>-py3-none-<plattform>.whl`,
+Radname: `llama_cpp_python-0.3.38+prism.b12397.30256a2.<art>.b<bau>-py3-none-<plattform>.whl`,
 `<art>` ist `cu128` (Schritt 1 unter Windows: `cu124`), `cpu`, `vulkan` oder `metal`. Der Python-Tag ist
 `py3-none`, weil die Bindung die Bibliotheken über ctypes lädt.
 
 ## Das Rad allein installieren
 
 ```
-pip install llama_cpp_python-0.3.38+prism.b12303.ba8becb.cpu.b2-py3-none-win_amd64.whl
+pip install llama_cpp_python-0.3.38+prism.b12397.30256a2.cpu.b1-py3-none-win_amd64.whl
 ```
 
 pip installiert die Abhängigkeiten wie gewohnt mit: `typing-extensions`,
@@ -90,7 +91,7 @@ Das Extra `cuda` installiert die Laufzeit aus pip
 (`nvidia-cuda-runtime-cu12`, `nvidia-cublas-cu12`):
 
 ```
-pip install "llama_cpp_python-0.3.38+prism.b12303.ba8becb.cu128.b2-py3-none-win_amd64.whl[cuda]"
+pip install "llama_cpp_python-0.3.38+prism.b12397.30256a2.cu128.b1-py3-none-win_amd64.whl[cuda]"
 ```
 
 Diese Pakete legen die Bibliotheken unter `site-packages/nvidia/*/bin`
@@ -124,12 +125,13 @@ Kein Rad verlässt den Bau ungeprüft:
    PyPI, ein Selbsttest, der die Vorgabewerte der Bibliothek über die Bindung
    zurückliest, und (wo der Runner rechnen kann) eine feste Frage an
    Ternary-Bonsai-2-4B (PQ2_0), die richtig beantwortet werden muss. „Laden
-   ist nicht rechnen.“ Seit Bau 2 lädt er das Modell mit `n_cpu_moe` und
+   ist nicht rechnen.“ Seit `ba8becb-b2` lädt er das Modell mit `n_cpu_moe` und
    `tensor_overrides`, und `special_ausgeben` muss das Ende-Token in den Text
-   bringen.
+   bringen. Seit `30256a2-b1` muss eine zweite Instanz mit `modell_von`
+   dieselben Gewichte nutzen und dasselbe antworten.
 4. **Startprobe** (eigener Bau): das Server-Archiv wird ausgepackt,
    `llama-server --version` muss starten und PrismMLs Stand melden
-   (`build 12303, commit ba8becb`). Unter Linux darf keine Bibliothek mehr
+   (`build 12397, commit 30256a2`). Unter Linux darf keine Bibliothek mehr
    als glibc 2.28 verlangen und nichts außer glibc, der C++-Laufzeit, CUDA
    (cuda) und libvulkan (cpu) vom System nehmen.
 
@@ -159,6 +161,18 @@ Remi AI: gleiche Ergebnisse bei allen sechs Kandidaten (eine von 90
 Rohantworten weicht im Wortlaut ab, nicht in der Bewertung). Tempo gleich
 oder 2–5 % schneller, mit einer Ausnahme (unten).
 
+**`30256a2-b1` gegen `ba8becb-b2`**, bisher nur `win-cuda` auf der RTX 5070 Ti,
+Antworten in t/s:
+
+| Weg | Modell | `ba8becb-b2` | `30256a2-b1` |
+|---|---|---|---|
+| Rad | Ternary-Bonsai-2-4B | 230 | 262 |
+| Rad | Ternary-Bonsai-2-9B | 162 | 182 |
+| Rad | Qwen3.5-9B Q3_K_M | 115 | 126 |
+| Rad | Ternary-Bonsai-2.5-27B | 72 | 75 |
+| Server mit MTP | Ternary-Bonsai-2.5-27B | 100 | 101 |
+| Server mit MTP | Qwen4-35B-A3B IQ2_S | 134 | 131 |
+
 ## Bekannte Grenzen
 
 - **Qwen3.5-9B (Q3_K_M) mit MTP-Entwurf und 4 Slots** ist auf einer RTX 5070 Ti
@@ -184,7 +198,8 @@ ihn an PrismMLs `llama.h` an:
   `GGML_TYPE_COUNT = 146`); `F8_E4M3` und die DFlash-Aufzählung gibt es dort
   nicht.
 - Die geänderten Strukturen `llama_model_params` (`dspark_head_source` vorn)
-  und `llama_context_params` (`defrag_thold`, `path_kv_mean_center`).
+  und `llama_context_params` (`defrag_thold`, `path_kv_mean_center`,
+  `n_kv_vram_cells`).
 - Funktionen, die PrismMLs `llama.h` nicht hat, werden nicht gebunden (sonst
   scheitert schon `import llama_cpp`).
 - Korrekturen, die älter sind als PrismML: `LLAMA_SESSION_VERSION` 11,
@@ -195,7 +210,7 @@ ihn an PrismMLs `llama.h` an:
   Modell an „no backends are loaded“.
 - Die Multimodal-Bindung (`mtmd_cpp.py`) fällt weg; PrismMLs `mtmd.h` fehlen
   20 ihrer Funktionen. `libmtmd` selbst liegt weiter im Rad.
-- Seit Bau 2 nimmt `Llama(...)`:
+- Seit `ba8becb-b2` nimmt `Llama(...)`:
   - `n_cpu_moe=N`: die MoE-Experten der ersten N Schichten bleiben im
     Hauptspeicher (wie `--n-cpu-moe`); unter 0 ist ein Fehler, wie am Server;
   - `tensor_overrides=[(regex, "CPU")]`: wie `-ot regex=CPU`, Ziel ist nur
@@ -209,6 +224,14 @@ ihn an PrismMLs `llama.h` an:
     sind `<think>` und `</think>` Steuer-Tokens; ohne das fällt `</think>`
     still aus dem Text, und das Denken lässt sich nicht mehr von der Antwort
     trennen. Ein ausdrückliches `detokenize(..., special=...)` geht vor.
+- Seit `30256a2-b1` nimmt `Llama(...)` außerdem `modell_von=<Instanz>`: die neue
+  Instanz nutzt die Gewichte der genannten (dieselbe Datei, sonst
+  `ValueError`) und legt nur ihren eigenen Kontext an. Die Modellparameter
+  (`n_gpu_layers` usw.) kommen von dort, mitgegebene werden ignoriert;
+  Kontext-, Chat- und Ausgabeparameter gibt der Aufrufer selbst an. Mehrere Instanzen dürfen gleichzeitig
+  rechnen; freigegeben wird das Modell mit der letzten. Bei 8192 Tokens Kontext
+  kostet eine weitere Instanz von Ternary-Bonsai-2-9B so 888 statt 2992 MiB,
+  von Ternary-Bonsai-2-4B 918 statt 1954 MiB.
 - Stücke über 32 Bytes: `llama_token_to_piece` meldet die nötige Größe; die
   Bindung ruft es dann mit einem so großen Puffer noch einmal auf. Vorher fiel
   ein solches Token (ein langes Sondertoken mancher Modelle) wortlos aus dem

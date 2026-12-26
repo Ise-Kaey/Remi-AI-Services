@@ -25,13 +25,13 @@ bau = _laden("llamacpp_bau", "llamacpp", "bau.py")
 
 #: Ein Attrappen-Commit mit dem echten Kurzstand: die Namen haengen nur an
 #: den ersten sieben Zeichen.
-ATTRAPPE = "ba8becb" + "0" * 33
+ATTRAPPE = "30256a2" + "0" * 33
 
 
 class _Stand(unittest.TestCase):
     def setUp(self):
         for name, wert in (("QUELLE_COMMIT", ATTRAPPE), ("BINDUNG_VERSION", "0.3.38"),
-                           ("BAU", 2)):
+                           ("BAU", 1)):
             p = mock.patch.object(bau, name, wert)
             p.start()
             self.addCleanup(p.stop)
@@ -40,27 +40,27 @@ class _Stand(unittest.TestCase):
 class TestVertrag(_Stand):
     def test_tag_passt_zum_forgejo_muster(self):
         # forgejo.yml laesst nur ^[a-z0-9]+-[0-9a-f]{7}(-b[0-9]+)?-[a-z]+$ durch
-        self.assertEqual(bau.tag("win-cuda"), "llamacpp-ba8becb-b2-windows")
-        self.assertEqual(bau.tag("macos"), "llamacpp-ba8becb-b2-macos")
+        self.assertEqual(bau.tag("win-cuda"), "llamacpp-30256a2-b1-windows")
+        self.assertEqual(bau.tag("macos"), "llamacpp-30256a2-b1-macos")
         for welches in ("windows", "linux", "macos"):
             self.assertRegex(bau.tag(welches), r"^[a-z0-9]+-[0-9a-f]{7}(-b[0-9]+)?-[a-z]+$")
 
     def test_paketnamen(self):
-        self.assertEqual(bau.paket_name("win-cpu"), "llamacpp-ba8becb-b2-win-cpu.zip")
-        self.assertEqual(bau.paket_name("linux-cuda"), "llamacpp-ba8becb-b2-linux-cuda.tar.gz")
-        self.assertEqual(bau.paket_name("macos-arm64"), "llamacpp-ba8becb-b2-macos-arm64.tar.gz")
+        self.assertEqual(bau.paket_name("win-cpu"), "llamacpp-30256a2-b1-win-cpu.zip")
+        self.assertEqual(bau.paket_name("linux-cuda"), "llamacpp-30256a2-b1-linux-cuda.tar.gz")
+        self.assertEqual(bau.paket_name("macos-arm64"), "llamacpp-30256a2-b1-macos-arm64.tar.gz")
 
     def test_radname_traegt_art_und_bau(self):
         self.assertEqual(bau.rad_version("win-cuda", "eigen"),
-                         "0.3.38+prism.b12303.ba8becb.cu128.b2")
+                         "0.3.38+prism.b12397.30256a2.cu128.b1")
         self.assertEqual(bau.rad_name("win-cuda", "eigen"),
-                         "llama_cpp_python-0.3.38+prism.b12303.ba8becb.cu128.b2"
+                         "llama_cpp_python-0.3.38+prism.b12397.30256a2.cu128.b1"
                          "-py3-none-win_amd64.whl")
         self.assertEqual(bau.rad_name("linux-cpu", "eigen"),
-                         "llama_cpp_python-0.3.38+prism.b12303.ba8becb.cpu.b2"
+                         "llama_cpp_python-0.3.38+prism.b12397.30256a2.cpu.b1"
                          "-py3-none-manylinux_2_28_x86_64.whl")
         self.assertEqual(bau.rad_name("macos-arm64", "eigen"),
-                         "llama_cpp_python-0.3.38+prism.b12303.ba8becb.metal.b2"
+                         "llama_cpp_python-0.3.38+prism.b12397.30256a2.metal.b1"
                          "-py3-none-macosx_14_0_arm64.whl")
         self.assertEqual(bau.rad_art("linux-cuda", "eigen"), "cu128")
 
@@ -68,9 +68,9 @@ class TestVertrag(_Stand):
         # PrismML baut fuer Windows nur CUDA 12.4, fuer Linux 12.8; die Raeder
         # aus Schritt 1 werden nie veroeffentlicht.
         self.assertEqual(bau.rad_version("win-cuda", "prism"),
-                         "0.3.38+prism.b12303.ba8becb.cu124.b0")
+                         "0.3.38+prism.b12397.30256a2.cu124.b0")
         self.assertEqual(bau.rad_version("linux-cuda", "prism"),
-                         "0.3.38+prism.b12303.ba8becb.cu128.b0")
+                         "0.3.38+prism.b12397.30256a2.cu128.b0")
         self.assertTrue(bau.rad_name("linux-cpu", "prism").endswith(
             "-manylinux_2_34_x86_64.whl"))
         self.assertEqual(bau.rad_art("win-vulkan", "prism"), "vulkan")
@@ -218,13 +218,13 @@ class TestErneuern(unittest.TestCase):
 
 class TestStand(unittest.TestCase):
     def test_stand_ist_festgenagelt(self):
-        self.assertRegex(bau.QUELLE_COMMIT, r"^ba8becb[0-9a-f]{33}$")
+        self.assertRegex(bau.QUELLE_COMMIT, r"^30256a2[0-9a-f]{33}$")
         self.assertRegex(bau.BINDUNG_COMMIT, r"^[0-9a-f]{40}$")
         self.assertEqual(bau.BINDUNG_VERSION, "0.3.38")
 
     def test_baunummer(self):
-        # Bau 2: Quellpatches (patches/) und die neuen Rad-Parameter
-        self.assertEqual(bau.BAU, 2)
+        # erster Bau des Stands 30256a2
+        self.assertEqual(bau.BAU, 1)
 
     def test_quellkopien_liegen_im_repo(self):
         self.assertTrue(os.path.isfile(os.path.join(bau.QUELLE, "include", "llama.h")))
@@ -243,7 +243,7 @@ class TestFesteWerte(unittest.TestCase):
                          "61-real;75-real;75-virtual;80-virtual;86-real;89-real;120a-real")
 
     def test_prism_release_und_mac_ziel(self):
-        self.assertEqual(bau.PRISM_RELEASE, "prism-b12303-ba8becb")
+        self.assertEqual(bau.PRISM_RELEASE, "prism-b12397-30256a2")
         self.assertEqual(bau.MACOS_ZIEL, "14.0")
 
     def test_vulkan_nach_der_messung_freigegeben(self):
@@ -253,7 +253,7 @@ class TestFesteWerte(unittest.TestCase):
 
 
 class TestCmake(unittest.TestCase):
-    """Die Schalter sind gegen PrismMLs CMakeLists (ba8becb) gelesen."""
+    """Die Schalter sind gegen PrismMLs CMakeLists (30256a2) gelesen."""
 
     def test_gemeinsam_fuer_alle(self):
         for v in bau.VARIANTEN:
@@ -282,8 +282,8 @@ class TestCmake(unittest.TestCase):
         # quelle/ hat kein .git: ohne die Angabe meldete der Server
         # "0-unknown" statt PrismMLs Stand.
         a = bau.cmake_argumente("linux-cpu")
-        self.assertIn("-DLLAMA_BUILD_NUMBER=12303", a)
-        self.assertIn("-DLLAMA_BUILD_COMMIT=ba8becb", a)
+        self.assertIn("-DLLAMA_BUILD_NUMBER=12397", a)
+        self.assertIn("-DLLAMA_BUILD_COMMIT=30256a2", a)
 
     def test_cpu_varianten_alle(self):
         self.assertIn("-DGGML_CPU_ALL_VARIANTS=ON", bau.cmake_argumente("linux-cpu"))
@@ -823,11 +823,11 @@ class TestEigenerLauf(_Stand):
         def ausfuehren(befehl, **kw):
             aufrufe.append(befehl)
             self.assertTrue(os.path.isfile(os.path.join(ordner, "llama.dll")))
-            return mock.Mock(returncode=0, stderr="", stdout="version: 0.7.0-dev (build 12303, commit ba8becb)\n"
+            return mock.Mock(returncode=0, stderr="", stdout="version: 0.7.0-dev (build 12397, commit 30256a2)\n"
                                                   "built with MSVC for Windows AMD64\n")
         zeile = bau.startprobe(paket, ordner, ausfuehren=ausfuehren)
         self.assertEqual(aufrufe, [[os.path.join(ordner, "llama-server.exe"), "--version"]])
-        self.assertIn("build 12303, commit ba8becb", zeile)
+        self.assertIn("build 12397, commit 30256a2", zeile)
 
     def test_startprobe_mit_fremdem_stand_scheitert(self):
         paket = self._archiv("win-cpu")
@@ -837,7 +837,7 @@ class TestEigenerLauf(_Stand):
                                ausfuehren=lambda b, **kw: mock.Mock(returncode=0, stdout=ausgabe, stderr=""))
         with self.assertRaises(RuntimeError):
             bau.startprobe(paket, os.path.join(self.tmp, "rc"), ausfuehren=lambda b, **kw: mock.Mock(
-                returncode=1, stderr="", stdout="version: 0.7.0-dev (build 12303, commit ba8becb)\n"))
+                returncode=1, stderr="", stdout="version: 0.7.0-dev (build 12397, commit 30256a2)\n"))
 
     def test_packen_erst_nach_der_strukturpruefung(self):
         schritte = []

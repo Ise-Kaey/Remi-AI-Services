@@ -50,13 +50,13 @@ BINDUNG = os.path.join(HIER, "bindung")
 DIENST = "llamacpp"
 
 #: Der PrismML-Release, dessen Stand gebaut wird -- derselbe wie Remis
-#: LLAMA_STAND. Die Nummer (b12303) geht ins Rad, der Commit in alle Namen.
-PRISM_RELEASE = "prism-b12303-ba8becb"
+#: LLAMA_STAND. Die Nummer (b12397) geht ins Rad, der Commit in alle Namen.
+PRISM_RELEASE = "prism-b12397-30256a2"
 QUELLE_URL = "https://github.com/PrismML-Eng/llama.cpp"
 
 #: Der Stand in llamacpp/quelle/ (volle SHA, gesetzt mit --erneuern). Ein
 #: neuer Stand heisst neuer Tag.
-QUELLE_COMMIT = "ba8becbe83fc7026ead9775f9f9696b576f64417"
+QUELLE_COMMIT = "30256a29ac568755d53fc5ee2eea3facd0a780a9"
 
 #: Die Bindung in llamacpp/bindung/: llama-cpp-python, nur der Python-Teil.
 BINDUNG_URL = "https://github.com/abetlen/llama-cpp-python"
@@ -126,7 +126,7 @@ STRUKTUR_AUSNAHMEN = ANONYM + ("LLAMA_MAX_DEVICES",)
 #: Die Baunummer zum selben Stand. Ein veroeffentlichter Tag wird nie
 #: ersetzt; ein besserer Bau desselben Stands bekommt die naechste Nummer.
 #: Bau 0 ist reserviert: die Messraeder aus PrismMLs Paketen (Schritt 1).
-BAU = 2
+BAU = 1
 
 #: Variante -> System (der Tag-Teil). Dieselben Namen wie Remis LLAMA_PAKETE.
 VARIANTEN = {
@@ -275,7 +275,7 @@ def kurz() -> str:
 
 
 def stand() -> str:
-    """``ba8becb-b1`` -- Quellstand und Baunummer, der gemeinsame Teil von
+    """``30256a2-b1`` -- Quellstand und Baunummer, der gemeinsame Teil von
     Tag und Archivname."""
     return "%s-b%d" % (kurz(), BAU)
 
@@ -298,7 +298,7 @@ def system(variante: str, herkunft: str = "eigen") -> str:
 
 
 def tag(variante_oder_system: str) -> str:
-    """``llamacpp-ba8becb-b1-windows`` -- je System ein Release."""
+    """``llamacpp-30256a2-b1-windows`` -- je System ein Release."""
     welches = (variante_oder_system if variante_oder_system in SYSTEME
                else system(variante_oder_system))
     return "%s-%s-%s" % (DIENST, stand(), welches)
@@ -322,12 +322,12 @@ def rad_art(variante: str, herkunft: str) -> str:
 
 
 def _prism_nummer() -> str:
-    """``b12303`` aus PRISM_RELEASE."""
+    """``b12397`` aus PRISM_RELEASE."""
     return PRISM_RELEASE.split("-")[1]
 
 
 def rad_version(variante: str, herkunft: str) -> str:
-    """``0.3.38+prism.b12303.ba8becb.cu128.b1`` -- Bindung, PrismML-Stand,
+    """``0.3.38+prism.b12397.30256a2.cu128.b1`` -- Bindung, PrismML-Stand,
     Art und Bau. An der Art erkennt Remi auch, ob cuda oder cpu installiert
     ist; Bau 0 sind die Messraeder aus Schritt 1."""
     bau_nr = 0 if _herkunft(herkunft) == "prism" else BAU
@@ -608,7 +608,7 @@ def _windows(variante: str) -> bool:
 
 def cmake_argumente(variante: str) -> list:
     """Die Schalter fuer den Konfigurationslauf, ohne -S/-B/-G. Gelesen gegen
-    PrismMLs CMakeLists.txt und ggml/CMakeLists.txt (ba8becb)."""
+    PrismMLs CMakeLists.txt und ggml/CMakeLists.txt (30256a2)."""
     welches = system(variante)
     argumente = [
         "-DCMAKE_BUILD_TYPE=Release",
