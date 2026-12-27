@@ -17,7 +17,7 @@ from typing import Any
 
 import yaml
 
-from tests import WURZEL, _laden
+from tests import ACTIONS, WURZEL, _laden
 
 bau = _laden("llamacpp_bau_wf", "llamacpp", "bau.py")
 strukturen = _laden("llamacpp_strukturen_wf", "llamacpp", "strukturen.py")
@@ -90,7 +90,8 @@ class TestLlamacppWorkflow(unittest.TestCase):
     def test_rechte_nur_im_veroeffentlichungsjob(self):
         self.assertEqual(self.wf["permissions"], {})
         for name, job in self.wf["jobs"].items():
-            erwartet = {"contents": "write"} if name == "veroeffentlichen" else {"contents": "read"}
+            erwartet = ({"contents": "write", "id-token": "write", "attestations": "write"}
+                        if name == "veroeffentlichen" else {"contents": "read"})
             self.assertEqual(job["permissions"], erwartet, name)
 
     def test_prism_wird_nie_veroeffentlicht(self):
@@ -112,7 +113,7 @@ class TestLlamacppWorkflow(unittest.TestCase):
 
     def test_venv_probe_vor_dem_hochladen(self):
         namen = _namen(self.wf, "bauen")
-        hochladen = namen.index("actions/upload-artifact@v7")
+        hochladen = namen.index(ACTIONS["actions/upload-artifact"])
         for name in ("Rauchtest", "Nur laden"):
             self.assertLess(namen.index("Rad packen (Linux, Mac)"), namen.index(name))
             self.assertLess(namen.index(name), hochladen)
@@ -134,20 +135,16 @@ class TestLlamacppWorkflow(unittest.TestCase):
         self.assertIn("llamacpp/bau.py --rauchmodell", laden["run"])
 
     def test_actions_auf_node_24(self):
-        erwartet = {"actions/checkout": "v7", "actions/setup-python": "v6",
-                    "actions/cache": "v6", "actions/upload-artifact": "v7",
-                    "actions/download-artifact": "v8"}
         for schritt in _alle_schritte(self.wf):
             uses = schritt.get("uses", "")
             if uses:
-                name, _, version = uses.partition("@")
-                self.assertEqual(version, erwartet[name], uses)
+                self.assertEqual(uses, ACTIONS[uses.partition("@")[0]])
 
     def test_checkout_mindestens_v6_0_3(self):
         # SHA-256-Repo: erst ab checkout v6.0.3 (actions/checkout#2439).
         for schritt in _alle_schritte(self.wf):
             if schritt.get("uses", "").startswith("actions/checkout"):
-                self.assertEqual(schritt["uses"], "actions/checkout@v7")
+                self.assertEqual(schritt["uses"], ACTIONS["actions/checkout"])
                 self.assertIs(schritt["with"]["persist-credentials"], False)
 
     def test_hochladen_nur_raeder_und_summen(self):
@@ -213,8 +210,12 @@ class TestEigenerBau(unittest.TestCase):
         self.assertIn("cuda-toolkit-12-8", s["run"])
         self.assertIn("dnf", s["run"])
         self.assertNotIn("sudo", s["run"])
-        self.assertIn("/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo",
-                      self.job["env"]["CUDA_RHEL8_REPO"])
+        self.assertTrue(self.job["env"]["CUDA_RHEL8_REPO"].endswith(
+            "/compute/cuda/repos/rhel8/x86_64"))
+        # gpgkey nur als Datei: mit einer Adresse holte dnf -y einen anderen
+        # Schluessel von selbst nach.
+        self.assertIn("gpgcheck=1", s["run"])
+        self.assertIn("gpgkey=file:", s["run"])
 
     def test_vulkan_sdk_nur_wenn_gewollt(self):
         win = _schritt(self.wf, "bauen", "Vulkan-SDK (Windows)")
@@ -297,9 +298,7 @@ class TestEigenerBau(unittest.TestCase):
         self.assertIn("--startprobe", probe["run"])
         namen = _namen(self.wf, "bauen")
         self.assertLess(namen.index("Bauen und packen (Linux, Mac)"), namen.index("Startprobe"))
-        self.assertLess(namen.index("Startprobe"), namen.index("actions/upload-artifact@v7"))
-        ninja = _schritt(self.wf, "bauen", "Ninja")
-        self.assertIn("inputs.herkunft == 'eigen'", ninja["if"])
+        self.assertLess(namen.index("Startprobe"), namen.index(ACTIONS["actions/upload-artifact"]))
 
     def test_hochladen_auch_die_archive(self):
         hoch = next(s for s in self.job["steps"]
@@ -317,7 +316,7 @@ class TestEigenerBau(unittest.TestCase):
         self.assertIs(lade["with"]["merge-multiple"], True)
 
     def test_ein_veroeffentlichter_stand_wird_nie_ueberschrieben(self):
-        lauf = _schritt(self.wf, "veroeffentlichen", "Release anlegen")["run"]
+        lauf = "\n".join(s.get("run", "") for s in self.wf["jobs"]["veroeffentlichen"]["steps"])
         pruefen = lauf.index('gh release view "$TAG"')
         anlegen = lauf.index("gh release create")
         self.assertLess(pruefen, anlegen)
@@ -344,7 +343,11 @@ class TestEigenerBau(unittest.TestCase):
 
 
 def _installiert(schritte) -> str:
-    return " ".join(s.get("run", "") for s in schritte if "pip install" in s.get("run", ""))
+    text = " ".join(s.get("run", "") for s in schritte if "pip install" in s.get("run", ""))
+    if "-r werkzeug/bau-pakete.txt" in text:
+        with open(os.path.join(WURZEL, "werkzeug", "bau-pakete.txt"), encoding="utf-8") as f:
+            text += f.read()
+    return text
 
 
 class TestPaketeDerBindung(unittest.TestCase):

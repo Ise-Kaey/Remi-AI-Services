@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from tests import WURZEL
+from tests import ACTIONS, WURZEL
 
 DATEI = os.path.join(WURZEL, ".github", "workflows", "laender.yml")
 
@@ -47,7 +47,7 @@ class TestLaenderWorkflow(unittest.TestCase):
 
     def test_checkout(self):
         uses = [s["uses"] for s in self.wf["jobs"]["spiegeln"]["steps"] if "uses" in s]
-        self.assertEqual(uses, ["actions/checkout@v7"])
+        self.assertEqual(uses, [ACTIONS["actions/checkout"]])
 
     def test_pruefung_vor_dem_hochladen(self):
         self.assertIn("laender/pruefen.py", _schritt(self.wf, "Pruefen")["run"])

@@ -77,10 +77,12 @@ BINDUNG_TEILE = ("llama_cpp", "LICENSE.md", "pyproject.toml")
 WEGGELASSEN = ("models", "docs")
 
 #: Die Anpassung der Bindung an PrismMLs llama.h -- EIN Patch gegen bindung/
-#: (Pfade ``llama_cpp/...``), er aendert nur llama_cpp.py: PrismMLs
-#: Prism-Typen, dspark_head_source, defrag_thold, path_kv_mean_center statt
+#: (Pfade ``llama_cpp/...``). llama_cpp.py: PrismMLs Prism-Typen, dspark_head_source, defrag_thold, path_kv_mean_center statt
 #: moe_cache_cpu_share, ohne die 21 Funktionen, die dort fehlen (NextN-/
-#: DFlash-API, llama_model_meta_arr_*).
+#: DFlash-API, llama_model_meta_arr_*). llama.py und _internals.py: die eigenen
+#: Parameter (n_cpu_moe, ple_path, modell_von ...). _ctypes_extensions.py: die
+#: DLL-Suche unter Windows. mtmd_cpp.py: PrismMLs mtmd.h -- ohne
+#: die 20 Funktionen, die dort fehlen, und mit seinen Strukturen.
 PATCH = os.path.join(HIER, "bindung.patch")
 
 #: Upstream-Fixes, die PrismMLs Stand fehlen -- von Hand an ihn angepasst, je
@@ -97,18 +99,16 @@ QUELL_PATCHES = (
 #: Dateien der Bindung, die NICHT ins Rad kommen -- als Liste statt im Patch,
 #: der sonst 2400 Zeilen geloeschten Text truege.
 #:   llama_cpp_ext.py  reicht nur Funktionen weiter, die PrismML nicht hat.
-#:   mtmd_cpp.py       die Multimodal-Bindung von 0.3.38 ist PrismMLs mtmd.h
-#:                     weit voraus (20 Funktionen fehlen dort). Remi nutzt sie
-#:                     nicht; ohne sie meldet ein Multimodal-Chat klar
-#:                     "No module named llama_cpp.mtmd_cpp" statt verschoben
-#:                     zu lesen. libmtmd selbst bleibt im Rad (dieselben
-#:                     Bibliotheken wie das Server-Archiv).
-BINDUNG_WEG = ("llama_cpp_ext.py", "mtmd_cpp.py")
+BINDUNG_WEG = ("llama_cpp_ext.py",)
 
 #: Die Koepfe, gegen die die Bindung geprueft wird, und wo sie liegen
 #: (relativ zu quelle/).
-KOEPFE = ("llama.h",)
-KOPF_ORDNER = ("include", os.path.join("ggml", "include"))
+KOEPFE = ("llama.h", "mtmd.h", "mtmd-helper.h")
+MTMD_ORDNER = os.path.join("tools", "mtmd")
+KOPF_ORDNER = ("include", os.path.join("ggml", "include"), MTMD_ORDNER)
+
+#: Die Module der Bindung, die die Pruefung laedt.
+BINDUNG_MODULE = ("llama_cpp", "mtmd_cpp")
 
 #: Module der Bindung, die NICHT gegen diesen Stand gebunden werden:
 #: llava_cpp.py laedt libllava, die llama.cpp laengst nicht mehr baut (die
@@ -126,7 +126,7 @@ STRUKTUR_AUSNAHMEN = ANONYM + ("LLAMA_MAX_DEVICES",)
 #: Die Baunummer zum selben Stand. Ein veroeffentlichter Tag wird nie
 #: ersetzt; ein besserer Bau desselben Stands bekommt die naechste Nummer.
 #: Bau 0 ist reserviert: die Messraeder aus PrismMLs Paketen (Schritt 1).
-BAU = 1
+BAU = 2
 
 #: Variante -> System (der Tag-Teil). Dieselben Namen wie Remis LLAMA_PAKETE.
 VARIANTEN = {
@@ -162,7 +162,9 @@ VULKAN_IN_CPU = True
 #: Der eigene Linux-Bau laeuft in diesem Container: AlmaLinux 8 mit glibc
 #: 2.28 und einer neueren GCC, deren C++-Laufzeit statisch dazukommt -- so
 #: laufen Paket und Rad ab Debian 11 / RHEL 8 (LINUX_GLIBC_MAX).
-CONTAINER_LINUX = "quay.io/pypa/manylinux_2_28_x86_64"
+#: Stand 2026.12.26-1, ueber den Digest: ein Tag zeigt jede Woche woandershin.
+CONTAINER_LINUX = ("quay.io/pypa/manylinux_2_28_x86_64"
+                   "@sha256:277f0f39fe27975b3e40beaab66f459089f574bd0429b84baa319052a9fada8a")
 
 #: Die Plattform-Teile der Raeder. Linux: PrismMLs Pakete brauchen glibc
 #: 2.34; der eigene Bau laeuft im manylinux_2_28-Container.
@@ -535,7 +537,8 @@ def _koepfe_lesen(quelle: str) -> list:
         voll = os.path.join(quelle, ordner)
         for wurzel, _unter, dateien in os.walk(voll):
             for datei in sorted(dateien):
-                if datei.endswith(".h"):
+                # Neben mtmd.h liegen auch interne Koepfe.
+                if datei.endswith(".h") and (ordner != MTMD_ORDNER or datei in KOEPFE):
                     with open(os.path.join(wurzel, datei), encoding="utf-8") as f:
                         texte.append(f.read())
     return texte
@@ -584,14 +587,16 @@ def strukturen_pruefen(ordner: str, quelle: str = QUELLE, patchen: bool = True) 
     paket = bindung_vorbereiten(ordner, patchen)
     abweichend = ["Funktion %s fehlt in den Koepfen" % n
                   for n in fehlende_funktionen(paket, quelle)]
-    module = st.bindung_laden(paket)
+    module = st.bindung_laden(paket, BINDUNG_MODULE)
     klassen = st.strukturen(module, STRUKTUR_AUSNAHMEN)
     konst, uebrig = st.nur_in_koepfen(st.konstanten(module, STRUKTUR_AUSNAHMEN),
                                       _koepfe_lesen(quelle))
-    print("Pruefe %d Strukturen und %d Konstanten; %d Konstanten der Bindung stehen in "
-          "keinem Kopf (nicht pruefbar, z. B. %s)"
-          % (len(klassen), len(konst), len(uebrig), ", ".join(uebrig[:3]) or "-"), flush=True)
-    programm = st.c_programm(klassen, konst, KOEPFE, ANONYM)
+    funktionen = st.funktionen(module)
+    print("Pruefe %d Strukturen, %d Funktionen und %d Konstanten; %d Konstanten der Bindung "
+          "stehen in keinem Kopf (nicht pruefbar, z. B. %s)"
+          % (len(klassen), len(funktionen), len(konst), len(uebrig),
+             ", ".join(uebrig[:3]) or "-"), flush=True)
+    programm = st.c_programm(klassen, konst, KOEPFE, ANONYM, funktionen)
     try:
         ausfuehrbar = _kompilieren(programm, quelle, ordner)
     except subprocess.CalledProcessError:
@@ -599,7 +604,7 @@ def strukturen_pruefen(ordner: str, quelle: str = QUELLE, patchen: bool = True) 
                              "der Bindung fehlt in den Koepfen"]
     ausgabe = subprocess.run([ausfuehrbar], check=True, capture_output=True, text=True).stdout
     c = st.c_ausgabe_lesen(ausgabe)
-    return abweichend + st.abweichungen(c, st.ctypes_werte(klassen, konst, ANONYM))
+    return abweichend + st.abweichungen(c, st.ctypes_werte(klassen, konst, ANONYM, funktionen))
 
 
 def _windows(variante: str) -> bool:
@@ -1042,9 +1047,10 @@ def _hinweis_server(variante: str) -> str:
         "Variante: %s\n"
         "Gebaut:   github.com/Ise-Kaey/Remi-AI-Services (llamacpp/)\n"
         "\n"
-        "Unveraenderter Quellstand, gebaut fuer Remi AI und frei auch ohne\n"
-        "Remi nutzbar. Dieselben Bibliotheken liegen im llama-cpp-python-Rad\n"
-        "desselben Baus. Die Lizenzen liegen als LICENSE-* daneben.\n"
+        "Mit drei Patches aus neuerem Upstream-llama.cpp (llamacpp/patches/ im\n"
+        "Repo), gebaut fuer Remi AI und frei auch ohne Remi nutzbar. Dieselben\n"
+        "Bibliotheken liegen im llama-cpp-python-Rad desselben Baus. Die\n"
+        "Lizenzen liegen als LICENSE-* daneben.\n"
         % (QUELLE_URL.replace("https://", ""), QUELLE_COMMIT, PRISM_RELEASE, variante)
     )
 

@@ -46,7 +46,7 @@ def metadata(version: str, cuda: bool) -> str:
         "Metadata-Version: 2.1",
         "Name: llama_cpp_python",
         "Version: " + version,
-        "Summary: Python bindings for llama.cpp (PrismML build for Remi AI)",
+        "Summary: Python bindings for llama.cpp (PrismML fork with upstream backports)",
         "Home-page: https://github.com/Ise-Kaey/Remi-AI-Services",
         "Project-URL: Upstream, https://github.com/abetlen/llama-cpp-python",
         "License: MIT",

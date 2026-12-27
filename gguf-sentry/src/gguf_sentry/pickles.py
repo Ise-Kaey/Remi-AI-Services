@@ -43,6 +43,7 @@ ENDUNGEN = (".pt", ".pth", ".ckpt", ".bin", ".pkl", ".pickle", ".joblib", ".pth.
 MAX_OPCODES = 10_000_000
 MAX_ENTPACKT = 128 * 2 ** 20
 MAX_EINTRAEGE = 200_000
+MAX_TARKOPF = 4 << 20           # Langnamen und pax-Koepfe eines Archivs: tarfile haelt sie im Speicher
 MAX_NAMEN = 10_000
 MAX_PAKETE = 50
 #: Laengere Zeichenketten gelten als berechneter Name.
@@ -182,6 +183,21 @@ class _Roh(tuple):
 
 #: None auf dem Stapel; ein echtes None heisst dort "unbekannt".
 _KEINS = object()
+
+
+class _TarKopfZuGross(tarfile.ReadError):
+    pass
+
+
+class _TarInfo(tarfile.TarInfo):
+    def _proc_member(self, archiv):
+        if self.type in (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK,
+                         tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE):
+            summe = getattr(archiv, "koepfe", 0) + self.size
+            if summe > MAX_TARKOPF:
+                raise _TarKopfZuGross
+            setattr(archiv, "koepfe", summe)
+        return getattr(super(), "_proc_member")(archiv)
 
 
 class PickleFehler(Exception):
@@ -551,7 +567,7 @@ class Lauf:
         teile, erkannt = [], erwartet
         try:
             f.seek(0)
-            archiv = tarfile.open(fileobj=f, mode="r:")
+            archiv = tarfile.open(fileobj=f, mode="r:", tarinfo=_TarInfo)
             while True:
                 m = archiv.next()
                 if m is None:
@@ -564,6 +580,9 @@ class Lauf:
                 # Unbekannte Arten packt tarfile wie gewoehnliche Dateien aus.
                 if not (m.isdir() or m.issym() or m.islnk() or m.isdev()):
                     teile.append((m.issparse(), m.offset_data, m.size))
+        except _TarKopfZuGross:                 # dahinter laese torch weiter
+            erkannt = True
+            self._name(*ZU_VIEL)
         except (tarfile.TarError, ValueError, OSError, OverflowError, RecursionError):
             pass                                # was bis hier kam, zaehlt
         if not erkannt:

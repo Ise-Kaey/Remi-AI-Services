@@ -17,6 +17,7 @@ import pickle
 import random
 import struct
 import tarfile
+import tracemalloc
 import time
 import tracemalloc
 import typing
@@ -426,6 +427,33 @@ class TestAlteFormate(_Pickle):
 
     def test_tar_und_pickle_zugleich(self):
         self.gesperrt(self.kopf(ruf("os", "system", 0), GUT) + self.kopf(b"pickle", GUT) + b"\0" * 1024)
+
+    def test_tar_mit_riesigem_langnamen(self):
+        """tarfile liest den Namen am Stueck; danach koennte noch etwas kommen,
+        das torch laedt -- also gesperrt, ohne ihn zu lesen."""
+        for art in (b"L", b"x"):
+            lang = (self.kopf(b"././@LongLink", b"a" * (24 << 20), art) + self.kopf(b"pickle", ruf("os", "system"))
+                    + b"\0" * 1024)
+            for name in ("m.pt", "blob"):
+                tracemalloc.start()
+                try:
+                    self.gesperrt(lang, name)
+                    spitze = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertLess(spitze, 12 << 20, (art, name))
+
+    def test_tar_mit_vielen_grossen_koepfen(self):
+        """Die Koepfe eines Teils liegen alle zugleich im Speicher."""
+        satz = (b"%d comment=" % (1 << 20)).ljust((1 << 20) - 1, b"a") + b"\n"
+        lang = self.kopf(b"././@PaxHeader", satz, b"x") * 40 + self.kopf(b"pickle", GUT) + b"\0" * 1024
+        tracemalloc.start()
+        try:
+            self.gesperrt(lang)
+            spitze = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(spitze, 40 << 20)
 
     def test_tar_mit_endlosen_langnamen(self):
         lang = self.kopf(b"././@LongLink", b"a\0", b"L") * 5000 + b"\0" * 1024

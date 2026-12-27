@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-from tests import WURZEL, pgbau
+from tests import ACTIONS, WURZEL, pgbau
 
 DATEI = os.path.join(WURZEL, ".github", "workflows", "forgejo.yml")
 QWENTTS = os.path.join(WURZEL, ".github", "workflows", "qwentts.yml")
@@ -136,7 +136,7 @@ class TestForgejoWorkflow(unittest.TestCase):
     def test_checkout_kann_sha256(self):
         for schritt in _schritte(self.wf):
             if schritt.get("uses", "").startswith("actions/checkout"):
-                self.assertEqual(schritt["uses"], "actions/checkout@v7")
+                self.assertEqual(schritt["uses"], ACTIONS["actions/checkout"])
                 self.assertIs(schritt["with"]["persist-credentials"], False)
 
     def test_hat_eine_frist(self):

@@ -11,7 +11,8 @@ Drei Stufen:
 
   1. Selbsttest: die Vorgabewerte der Bibliothek ueber die Bindung
      zuruecklesen (llama_context_default_params, llama_model_default_params).
-     Ein verschobenes Feld liest hier Unsinn -- vor jedem Modell.
+     Ein verschobenes Feld liest hier Unsinn -- vor jedem Modell. Ebenso
+     mtmd_cpp, die Bindung fuer Bilder (bild_funde).
   2. Rauchtest: eine feste Frage, gierig beantwortet. "Laden ist nicht
      rechnen": ein falsch rechnender Typ (PQ2_0) laedt, liefert aber
      Wortsalat.
@@ -86,20 +87,6 @@ def vorgaben_abweichungen(kontext, modell) -> list:
 _GPU_TYPEN = (1, 2)
 
 
-def basis_namen(namen) -> tuple:
-    """Die Namen von ggml-base zu denen von ggml (``ggml.dll`` ->
-    ``ggml-base.dll``, ``libggml.so.0`` -> ``libggml-base.so.0``)."""
-    return tuple(re.sub(r"^(lib)?ggml\.", r"\1ggml-base.", n) for n in namen)
-
-
-def _laden(ordner, namen):
-    import ctypes
-    for name in namen:
-        if (ordner / name).exists():
-            return ctypes.CDLL(str(ordner / name))
-    return None
-
-
 def geraete() -> list:
     """(Name, Typ) jedes Geraets, das ggml geladen hat -- direkt bei ggml
     gefragt. NICHT llama_supports_gpu_offload(): das ist schon wahr, wenn
@@ -109,13 +96,8 @@ def geraete() -> list:
     import ctypes
     from llama_cpp import llama_cpp as bindung
 
-    # _GGML_NAMEN bringt erst bindung.patch mit (Upstream kennt es nicht)
-    namen = getattr(bindung, "_GGML_NAMEN", {}).get(sys.platform,
-                                                     ("libggml.so.0", "libggml.so"))
-    ggml = _laden(bindung._base_path, namen)
-    basis = _laden(bindung._base_path, basis_namen(namen))
-    if ggml is None or basis is None:
-        return []
+    ggml = bindung._ggml_bibliothek("ggml")
+    basis = bindung._ggml_bibliothek("ggml-base")
     ggml.ggml_backend_dev_count.restype = ctypes.c_size_t
     ggml.ggml_backend_dev_get.argtypes = [ctypes.c_size_t]
     ggml.ggml_backend_dev_get.restype = ctypes.c_void_p
@@ -139,6 +121,13 @@ def gpu_funde(liste, gpu_schichten: int) -> list:
         return ["GPU-Schichten verlangt, aber kein GPU-Geraet geladen (%s)"
                 % (", ".join(n for n, _t in liste) or "keine Geraete")]
     return []
+
+
+def bild_funde(init_opt_default) -> list:
+    """Die Vorgaben, die mit jedem Bild als Struktur an libmtmd gehen."""
+    v = init_opt_default().video_params
+    ist = (v.fps_target, v.timestamp_interval_ms)
+    return [] if ist == (4.0, 5000) else ["mtmd: Vorgaben gelesen %r, erwartet (4.0, 5000)" % (ist,)]
 
 
 #: Die eigenen Parameter an Llama(...).
@@ -233,6 +222,8 @@ def main(argv=None) -> int:
                                   llama_cpp.llama_model_default_params())
     ergebnis["vorgaben"] = funde or "ok"
     funde += parameter_funde(llama_cpp.Llama)
+    from llama_cpp import mtmd_cpp
+    funde += bild_funde(mtmd_cpp.mtmd_helper_init_opt_default)
     liste = geraete()
     ergebnis["geraete"] = [n for n, _t in liste]
     funde += gpu_funde(liste, a.gpu_schichten)

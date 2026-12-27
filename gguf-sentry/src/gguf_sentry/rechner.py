@@ -31,8 +31,7 @@ from . import sperrliste
 from .befund import AUFFAELLIG, FUND, Befund
 
 HASH_GRENZE = 50 * 1024 * 1024
-#: Was entfernen() anfasst -- alles andere wird nirgends zum Loeschen angeboten.
-LOESCHBAR = ("rechner_ollie_ordner", "rechner_d_exe", "rechner_registry")
+_LOESCHBAR = ("rechner_ollie_ordner", "rechner_d_exe", "rechner_registry")
 FESTE_ORTE = ("C:\\Temp",)
 SCHLUESSEL = "Software\\Classes\\ms-settings\\Shell\\Open\\command"
 # Eltern, die mit dem Schluessel kamen; geloescht nur, wenn leer.
@@ -142,6 +141,12 @@ def pruefen(umgebung=None, plattform=None, registry=None,
     return befunde
 
 
+def loeschbar(code, stufe) -> bool:
+    """Was entfernen() anfasst: nur sichere Funde. Eine unbekannte d.exe ist
+    bloss auffaellig und kann jedem Programm gehoeren."""
+    return code in _LOESCHBAR and stufe == FUND
+
+
 def _grund(e):
     return "gesperrt" if isinstance(e, PermissionError) else type(e).__name__
 
@@ -155,7 +160,8 @@ def _registry_entfernen(registry):
 
 
 def entfernen(befunde, registry=None) -> list:
-    """Loescht, was die Befunde nennen; je Befund ``{ziel, ok, grund}``.
+    """Loescht, was die Befunde nennen (nur ``loeschbar``); je Befund
+    ``{ziel, ok, grund}``.
 
     Was schon weg ist, zaehlt als erledigt. Eine gesperrte Datei (laufendes
     Implantat) meldet ``grund="gesperrt"`` -- dann hilft ein Neustart oder
@@ -163,6 +169,8 @@ def entfernen(befunde, registry=None) -> list:
     """
     ergebnis = []
     for b in befunde:
+        if not loeschbar(b.code, b.stufe):
+            continue
         if b.code == "rechner_registry":
             ziel = b.werte.get("schluessel", "")
         else:
@@ -184,8 +192,6 @@ def entfernen(befunde, registry=None) -> list:
                     continue
                 if registry.vorhanden(SCHLUESSEL):
                     _registry_entfernen(registry)
-            else:
-                continue
         except OSError as e:
             ergebnis.append({"ziel": ziel, "ok": False, "grund": _grund(e)})
             continue

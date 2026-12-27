@@ -147,11 +147,17 @@ class TestGpu(unittest.TestCase):
         # ggml exportiert nur Zaehlen und Holen (ggml-backend-reg.cpp); Name
         # und Typ stehen in ggml-base (ggml-backend.cpp) -- an den echten
         # PrismML-DLLs nachgesehen. Der erste Wurf suchte alles in ggml.
-        self.assertEqual(rauchtest.basis_namen(("ggml.dll",)), ("ggml-base.dll",))
-        self.assertEqual(rauchtest.basis_namen(("libggml.so.0", "libggml.so")),
-                         ("libggml-base.so.0", "libggml-base.so"))
-        self.assertEqual(rauchtest.basis_namen(("libggml.0.dylib", "libggml.dylib")),
-                         ("libggml-base.0.dylib", "libggml-base.dylib"))
+        ggml = mock.Mock(spec=["ggml_backend_dev_count", "ggml_backend_dev_get"])
+        ggml.ggml_backend_dev_count.return_value = 1
+        basis = mock.Mock(spec=["ggml_backend_dev_type", "ggml_backend_dev_name"])
+        basis.ggml_backend_dev_name.return_value = b"CPU"
+        basis.ggml_backend_dev_type.return_value = 0
+        bindung = types.ModuleType("llama_cpp.llama_cpp")
+        setattr(bindung, "_ggml_bibliothek", {"ggml": ggml, "ggml-base": basis}.get)
+        paket = types.ModuleType("llama_cpp")
+        setattr(paket, "llama_cpp", bindung)
+        with mock.patch.dict("sys.modules", {"llama_cpp": paket, "llama_cpp.llama_cpp": bindung}):
+            self.assertEqual(rauchtest.geraete(), [("CPU", 0)])
 
 
 class TestMessung(unittest.TestCase):
@@ -384,6 +390,53 @@ class TestGeteiltesModell(TestNegativeWerte):
         with self.assertRaisesRegex(ValueError, "modell_von"):
             self.Llama(f.name, verbose=False, modell_von=geber)
         self.assertEqual(modell._nutzer, 1)
+
+    def _warnungen(self, **kw):
+        import warnings
+        dort = dict(n_gpu_layers=0x7FFFFFFF, split_mode=1, main_gpu=1, tensor_split=None,
+                    vocab_only=False, use_mmap=True, use_mlock=False, kv_overrides=None,
+                    n_cpu_moe=2, tensor_overrides=None, lazy_mode=1, ple_path=None)
+        geber = types.SimpleNamespace(model_path=__file__, __getstate__=lambda: dort)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            with self.assertRaises(ValueError):  # endet am Modellpfad
+                self.Llama("gibt-es-nicht.gguf", verbose=False, modell_von=geber, **kw)
+        return [str(x.message) for x in w]
+
+    def test_abweichende_modellparameter_warnen(self):
+        (text,) = self._warnungen(n_gpu_layers=5, use_mmap=False, main_gpu=1)
+        self.assertIn("n_gpu_layers, use_mmap", text)
+        self.assertNotIn("main_gpu", text)
+
+    def test_gleiche_oder_keine_modellparameter_warnen_nicht(self):
+        self.assertEqual(self._warnungen(), [])
+        # Auch ein Array (numpy) geht: "if array" waere ein ValueError.
+        import array
+        class Feld(array.array):
+            def __bool__(self):
+                raise ValueError("truth value of an array")
+        bindung = self.Llama.__init__.__globals__["llama_cpp"]
+        with mock.patch.object(bindung, "LLAMA_MAX_DEVICES", 1):
+            self.assertIn("tensor_split", self._warnungen(tensor_split=Feld("f", [1.0]))[0])
+        self.assertEqual(self._warnungen(n_gpu_layers=-1, main_gpu=1, lazy_mode=1,
+                                         tensor_overrides=[], lora_path="x"), [])
+
+
+class TestBilder(unittest.TestCase):
+    """mtmd_cpp laedt libmtmd und liest dessen Vorgaben: eine fehlende
+    Funktion scheitert beim Import, ein verschobenes Feld an den Werten."""
+
+    def _funde(self, fps=4.0, abstand=5000):
+        opt = types.SimpleNamespace(video_params=types.SimpleNamespace(
+            fps_target=fps, timestamp_interval_ms=abstand))
+        return rauchtest.bild_funde(lambda: opt)
+
+    def test_vorgaben(self):
+        self.assertEqual(self._funde(), [])
+
+    def test_verschobenes_feld(self):
+        self.assertIn("mtmd", self._funde(abstand=0)[0])
+        self.assertIn("mtmd", self._funde(fps=0.0)[0])
 
 
 class TestVenvProbe(unittest.TestCase):

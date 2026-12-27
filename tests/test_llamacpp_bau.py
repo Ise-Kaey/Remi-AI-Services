@@ -223,8 +223,8 @@ class TestStand(unittest.TestCase):
         self.assertEqual(bau.BINDUNG_VERSION, "0.3.38")
 
     def test_baunummer(self):
-        # erster Bau des Stands 30256a2
-        self.assertEqual(bau.BAU, 1)
+        # zweiter Bau des Stands 30256a2: DLL-Suche und ggml-Kopie der Bindung
+        self.assertEqual(bau.BAU, 2)
 
     def test_quellkopien_liegen_im_repo(self):
         self.assertTrue(os.path.isfile(os.path.join(bau.QUELLE, "include", "llama.h")))
@@ -631,6 +631,7 @@ class TestPacken(_Stand):
         inhalt = _archiv_inhalt(archiv)
         for name in ("llama-server.exe", "LICENSE-llama.cpp", "HINWEIS.txt", ".manifest.json"):
             self.assertIn(name, inhalt)
+        self.assertIn(b"patches/", inhalt["HINWEIS.txt"])  # nicht unveraendert
         self.assertFalse(any("/" in n for n in inhalt))
         # nur der Server: andere Programme und ihre Hilfsbibliotheken nicht
         self.assertNotIn("llama-cli.exe", inhalt)
@@ -787,7 +788,7 @@ class TestEigenerLauf(_Stand):
         self.tmp = t.name
 
     def test_linux_im_manylinux_2_28_container(self):
-        self.assertEqual(bau.CONTAINER_LINUX, "quay.io/pypa/manylinux_2_28_x86_64")
+        self.assertTrue(bau.CONTAINER_LINUX.startswith("quay.io/pypa/manylinux_2_28_x86_64@"))
         for e in bau.matrix("alle", "eigen")["include"]:
             erwartet = bau.CONTAINER_LINUX if e["system"] == "linux" else ""
             self.assertEqual(e["container"], erwartet, e["variante"])

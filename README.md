@@ -1,22 +1,30 @@
 # Remi AI Services
 
 Prebuilt binaries of open-source services that Remi AI runs locally, built
-from a pinned, unmodified copy of each project's source code.
+from a pinned copy of each project's source code. Where this repo changes
+something in it, the change is kept next to it as a patch.
 
 *Deutsch: [README.de.md](README.de.md)*
 
-The binaries are not tied to Remi AI. Every service is the upstream program as
-its authors wrote it, so you can download a release and run it on its own.
-One exception: the Python binding of **llamacpp** carries one documented patch
-([`llamacpp/bindung.patch`](llamacpp/bindung.patch)) so that it fits PrismML's
-`llama.h`; the C++ source stays unmodified.
+The binaries are not tied to Remi AI: you can download a release and run it on
+its own. **qwentts** and **postgresql** are the upstream programs as their
+authors wrote them. **llamacpp** is changed in two places:
+
+- Three patches from newer upstream llama.cpp in the C++ part
+  ([`llamacpp/patches/`](llamacpp/patches)): Qwen4's tokenizer, `--ple` and
+  Qwen4's MTP head.
+- One patch to the Python binding ([`llamacpp/bindung.patch`](llamacpp/bindung.patch))
+  so that it fits PrismML's `llama.h`, with a few parameters of its own.
+
+If you build the wheel into another project, see
+["Differences from llama-cpp-python"](llamacpp/README.md#differences-from-llama-cpp-python).
 
 ## Services
 
 | Service | What it is | Upstream | Source here | Releases |
 |---|---|---|---|---|
 | [qwentts](qwentts/README.md) | `tts-server` and `qwen-tts`: local Qwen3-TTS text-to-speech with an OpenAI-compatible HTTP API, voice cloning and voice design | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
-| [llamacpp](llamacpp/README.md) | llama-cpp-python wheel with PrismML's llama.cpp (Bonsai types PQ2_0 and others) and `llama-server` from the same build | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-30256a2-b1-windows`, `-linux`, `-macos` |
+| [llamacpp](llamacpp/README.md) | llama-cpp-python wheel with PrismML's llama.cpp (Bonsai types PQ2_0 and others) and `llama-server` from the same build | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-30256a2-b2-windows`, `-linux`, `-macos` |
 | [postgresql](postgresql/README.md) | PostgreSQL, core only: unpack and start, no installer and no system service | [postgresql.org](https://www.postgresql.org) | [`postgresql/quelle/`](postgresql/quelle) | `postgresql-18.7-b1-windows`, `-linux`, `-macos` |
 
 ### What the binaries can do
@@ -110,6 +118,17 @@ checked and passed on, never changed. The block list is maintained here.
   upstream licenses (`LICENSE-*`), a `HINWEIS.txt` naming source and commit,
   and `.manifest.json` (size and SHA-256 of every file).
 - Releases are marked as pre-releases and never as "latest".
+- **Provenance**: at build time, programs and wheels get an attestation signed
+  by GitHub that says which workflow and commit they come from. It is kept
+  apart from the release, so a swapped file is noticed even if its `.sha256`
+  was swapped with it. Check it with the [GitHub CLI](https://cli.github.com):
+
+  ```
+  gh attestation verify <file> --repo Ise-Kaey/Remi-AI-Services
+  ```
+
+  Available from `llamacpp-30256a2-b2` and `gguf-sentry-v0.2.1` on, for
+  qwentts and postgresql from the next build on.
 
 ## Building it yourself
 

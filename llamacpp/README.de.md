@@ -20,6 +20,7 @@ aus EINEM CMake-Lauf: beide tragen byte-gleich dieselben Bibliotheken.
 | 2 | Eigener CMake-Bau aus [`quelle/`](quelle), Server-Archiv und Rad aus einem Bau | `llamacpp-ba8becb-b1-windows`, `-linux`, `-macos` |
 | 3 | Bau 2: drei Patches aus Upstream-llama.cpp auf `quelle/`, weitere Parameter im Rad | `llamacpp-ba8becb-b2-windows`, `-linux`, `-macos` |
 | 4 | Neuer PrismML-Stand vom 24.12.2026, dieselben Patches; mehrere Instanzen teilen ein Modell (`modell_von`) | `llamacpp-30256a2-b1-windows`, `-linux`, `-macos` |
+| 5 | Bau 2 desselben Stands: sicherere Bibliothekssuche der Bindung, schärfere Strukturprüfung, Herkunftsnachweis | `llamacpp-30256a2-b2-windows`, `-linux`, `-macos` |
 
 ## Patches auf quelle/
 
@@ -78,7 +79,7 @@ Radname: `llama_cpp_python-0.3.38+prism.b12397.30256a2.<art>.b<bau>-py3-none-<pl
 ## Das Rad allein installieren
 
 ```
-pip install llama_cpp_python-0.3.38+prism.b12397.30256a2.cpu.b1-py3-none-win_amd64.whl
+pip install llama_cpp_python-0.3.38+prism.b12397.30256a2.cpu.b2-py3-none-win_amd64.whl
 ```
 
 pip installiert die Abhängigkeiten wie gewohnt mit: `typing-extensions`,
@@ -91,7 +92,7 @@ Das Extra `cuda` installiert die Laufzeit aus pip
 (`nvidia-cuda-runtime-cu12`, `nvidia-cublas-cu12`):
 
 ```
-pip install "llama_cpp_python-0.3.38+prism.b12397.30256a2.cu128.b1-py3-none-win_amd64.whl[cuda]"
+pip install "llama_cpp_python-0.3.38+prism.b12397.30256a2.cu128.b2-py3-none-win_amd64.whl[cuda]"
 ```
 
 Diese Pakete legen die Bibliotheken unter `site-packages/nvidia/*/bin`
@@ -112,10 +113,11 @@ NVIDIA-Treiber für CUDA 12.
 Kein Rad verlässt den Bau ungeprüft:
 
 1. **Strukturprüfung**: ein kleines C++-Programm, gegen PrismMLs `llama.h`
-   übersetzt, gibt `sizeof`/`offsetof` jeder gebundenen Struktur und den Wert
-   jeder Konstante aus; der Bau vergleicht mit dem, was die ctypes-Bindung
-   annimmt. Ein einziges verschobenes Feld lädt problemlos und liest danach
-   jeden Parameter dahinter falsch.
+   übersetzt, gibt `sizeof`, `offsetof` und Feldtypen jeder gebundenen
+   Struktur, den Wert jeder Konstante und den Prototyp jeder gebundenen
+   Funktion aus; der Bau vergleicht mit dem, was die ctypes-Bindung annimmt.
+   Ein einziges verschobenes Feld lädt problemlos und liest danach jeden
+   Parameter dahinter falsch.
 2. **Unversehrtheit**: jeder Eintrag wird ganz gelesen (CRC-32), mit `RECORD`
    abgeglichen, keine Symlinks, Name und Metadaten stimmen überein.
    Hintergrund: die Upstream-Metal-Räder 0.3.29 und 0.3.31 bis 0.3.35 sind mit
@@ -188,6 +190,45 @@ Antworten in t/s:
 - Das Rad lädt keinen MTP-Kopf: spekulatives Dekodieren mit Qwen4s MTP ist
   Sache des `llama-server`.
 
+## Unterschiede zu llama-cpp-python
+
+Für alle, die das Rad statt des gewöhnlichen llama-cpp-python 0.3.38 einsetzen.
+Es heißt genauso und ersetzt ein installiertes; zusammen in einer Umgebung
+gehen sie nicht.
+
+**Es fehlt**, weil PrismMLs `llama.h` es nicht hat:
+
+- In `llama_cpp.mtmd_cpp` 20 Funktionen, vor allem zu Sprachausgabe, Stimmen
+  und Medien-Metadaten (`mtmd_gen_audio_g2p`, `mtmd_helper_get_media_meta`,
+  `mtmd_helper_resampler_*` ...), und die Felder und Konstanten dazu. Bilder
+  gehen seit `30256a2-b2`, auch über die Vision-Chat-Handler
+  (`MTMDChatHandler` ...); davor fehlte das ganze Modul.
+- `llama_cpp.llama_cpp_ext`.
+- Die Funktionen zu NextN (`llama_*_nextn*`, `llama_set_ctx_state_src`,
+  `llama_get_ctx_other`), DFlash (`llama_model_dflash_*`,
+  `llama_model_target_layer_ids*`, `LLAMA_DFLASH_VARIANT_*`), den Eingaben je
+  Schicht (`llama_*_embeddings_layer_inp*`), `llama_*embd*_row` und
+  `llama_model_meta_arr_*`.
+- Das Feld `moe_cache_cpu_share` der Kontextparameter.
+
+**Es ist anders:**
+
+- Der C++-Teil ist PrismMLs Fork mit [drei Patches](#patches-auf-quelle). Einer
+  davon ändert `llama_model_load_from_splits`: zusätzliche Dateien hinter den
+  nummerierten Teilen sind erlaubt. `ple_path` baut darauf auf.
+- Zahlenwerte einiger `GGML_TYPE_*` und `LLAMA_FTYPE_*` und der Aufbau zweier
+  Strukturen folgen PrismML. Eigener ctypes-Code gegen Upstreams `llama.h` passt
+  nicht dazu.
+- Unter Windows sucht die Bindung ihre DLLs seit `30256a2-b2` nur im Rad, in
+  den mit `os.add_dll_directory` genannten Ordnern und im System, und sie ändert
+  den `PATH` nicht mehr. Vorher gewann eine `ggml.dll` im Arbeitsordner. ggml
+  selbst sucht die CUDA-Laufzeit weiter im `PATH`; im Rad-Ordner `llama_cpp/lib`
+  wird sie ebenfalls gefunden.
+- Eine zweite, fremde ggml-Kopie im selben Prozess (ein anderes Paket mit
+  eigener `ggml.dll` oder `libggml.so.0`) bleibt ein Risiko: das System
+  vergibt gleichnamige Bibliotheken nur einmal. Wer das nicht ausschließen kann,
+  startet den `llama-server` als eigenen Prozess.
+
 ## Änderungen an der Bindung
 
 Der Python-Teil von llama-cpp-python 0.3.38 (Commit `12b4de4`) liegt
@@ -207,9 +248,13 @@ ihn an PrismMLs `llama.h` an:
 - Backends werden beim Import geladen: die Bibliotheken sind mit
   `GGML_BACKEND_DL` gebaut, CPU-Varianten, CUDA, Metal und Vulkan sind also
   eigene Bibliotheken, die ggml erst auf Anruf lädt. Ohne das scheitert jedes
-  Modell an „no backends are loaded“.
-- Die Multimodal-Bindung (`mtmd_cpp.py`) fällt weg; PrismMLs `mtmd.h` fehlen
-  20 ihrer Funktionen. `libmtmd` selbst liegt weiter im Rad.
+  Modell an „no backends are loaded“. Seit `30256a2-b2` fragt die Bindung dafür
+  die ggml-Kopie, die `libllama` schon geladen hat; vorher konnte ein gesetztes
+  `LD_LIBRARY_PATH` zu zwei Kopien führen.
+- Seit `30256a2-b2` liegt die Multimodal-Bindung (`mtmd_cpp.py`) bei, nach
+  PrismMLs `mtmd.h`: ohne die 20 Funktionen, die dort fehlen, und mit seinen
+  Strukturen. Geprüft mit Bildern an Ternary-Bonsai-2.5-27B samt mmproj
+  (Windows, CUDA); Ton und Video sind nicht erprobt.
 - Seit `ba8becb-b2` nimmt `Llama(...)`:
   - `n_cpu_moe=N`: die MoE-Experten der ersten N Schichten bleiben im
     Hauptspeicher (wie `--n-cpu-moe`); unter 0 ist ein Fehler, wie am Server;
@@ -227,9 +272,12 @@ ihn an PrismMLs `llama.h` an:
 - Seit `30256a2-b1` nimmt `Llama(...)` außerdem `modell_von=<Instanz>`: die neue
   Instanz nutzt die Gewichte der genannten (dieselbe Datei, sonst
   `ValueError`) und legt nur ihren eigenen Kontext an. Die Modellparameter
-  (`n_gpu_layers` usw.) kommen von dort, mitgegebene werden ignoriert;
+  (`n_gpu_layers` usw.) kommen von dort, mitgegebene werden ignoriert (seit
+  `30256a2-b2` mit Warnung, wenn sie weder Vorgabe noch Wert des geteilten
+  Modells sind);
   Kontext-, Chat- und Ausgabeparameter gibt der Aufrufer selbst an. Mehrere Instanzen dürfen gleichzeitig
-  rechnen; freigegeben wird das Modell mit der letzten. Bei 8192 Tokens Kontext
+  rechnen; freigegeben wird das Modell mit der letzten. Eine mit `pickle`
+  kopierte Instanz lädt ihre eigenen Gewichte. Bei 8192 Tokens Kontext
   kostet eine weitere Instanz von Ternary-Bonsai-2-9B so 888 statt 2992 MiB,
   von Ternary-Bonsai-2-4B 918 statt 1954 MiB.
 - Stücke über 32 Bytes: `llama_token_to_piece` meldet die nötige Größe; die

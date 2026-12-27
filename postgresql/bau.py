@@ -68,7 +68,9 @@ VARIANTEN = {"win-x64": "windows", "linux-x64": "linux", "macos-arm64": "macos"}
 SYSTEME = ("windows", "linux", "macos")
 
 #: AlmaLinux 8 mit glibc 2.28, dasselbe Abbild wie bei llamacpp.
-CONTAINER_LINUX = "quay.io/pypa/manylinux_2_28_x86_64"
+#: Stand 2026.12.26-1, ueber den Digest: ein Tag zeigt jede Woche woandershin.
+CONTAINER_LINUX = ("quay.io/pypa/manylinux_2_28_x86_64"
+                   "@sha256:277f0f39fe27975b3e40beaab66f459089f574bd0429b84baa319052a9fada8a")
 GLIBC_MAX = (2, 28)
 
 #: Die aelteste macOS-Version, auf der das Mac-Paket laufen soll, und was es

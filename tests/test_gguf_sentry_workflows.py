@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-from tests import WURZEL
+from tests import ACTIONS, WURZEL
 
 
 def _laden(name) -> Any:
@@ -29,7 +29,8 @@ class TestBeide(unittest.TestCase):
             wf = _laden(name)
             self.assertEqual(wf["permissions"], {}, name)
             for job in wf["jobs"].values():
-                self.assertEqual([s["uses"] for s in job["steps"] if "uses" in s], ["actions/checkout@v7"])
+                self.assertEqual([s["uses"] for s in job["steps"] if "uses" in s and s.get("name") != "Herkunftsnachweis"],
+                                 [ACTIONS["actions/checkout"]])
                 for s in job["steps"]:
                     self.assertNotIn("${{", s.get("run", ""), name)
 
@@ -118,8 +119,12 @@ class TestPaket(unittest.TestCase):
         self.assertNotIn("--clobber", hoch)                 # eine Fassung aendert sich nie
         # Steht sie schon, laeuft nur noch der Forgejo-Schritt -- sonst fehlte
         # sie dort fuer immer, wenn Forgejo beim ersten Mal nicht da war.
-        self.assertLess(hoch.index("exit 0"), hoch.index("gh release create"))
-        self.assertIn("isDraft", hoch)
+        schon = next(s["run"] for s in self.job["steps"] if s.get("name") == "Schon da")
+        self.assertIn("isDraft", schon)
+        self.assertLess(schon.index("exit 0"), schon.index("NEU=ja"))
+        for s in self.job["steps"]:
+            if s.get("name") in ("Herkunftsnachweis", "Veroeffentlichen"):
+                self.assertEqual(s["if"], "env.NEU == 'ja'")
 
     def test_probe_bricht_bei_jedem_fehler_ab(self):
         # "a && b" haelt eine Shell mit -e nicht an, wenn a falsch ist.

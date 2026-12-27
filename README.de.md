@@ -1,24 +1,31 @@
 # Remi AI Services
 
 Vorkompilierte Programme der Open-Source-Dienste, die Remi AI lokal betreibt.
-Gebaut wird jeweils aus einer festgenagelten, unveränderten Kopie des
-Quellcodes.
+Gebaut wird jeweils aus einer festgenagelten Kopie des Quellcodes. Wo dieses
+Repo etwas daran ändert, liegt die Änderung als Patch offen daneben.
 
 *English: [README.md](README.md)*
 
-Die Programme sind nicht an Remi AI gebunden. Jeder Dienst ist das
-Upstream-Programm, so wie seine Urheber es geschrieben haben. Man kann ein
-Release also herunterladen und für sich allein betreiben.
-Eine Ausnahme: die Python-Bindung von **llamacpp** trägt einen dokumentierten
-Patch ([`llamacpp/bindung.patch`](llamacpp/bindung.patch)), damit sie zu
-PrismMLs `llama.h` passt; der C++-Quellcode bleibt unverändert.
+Die Programme sind nicht an Remi AI gebunden: man kann ein Release
+herunterladen und für sich allein betreiben. **qwentts** und **postgresql**
+sind die Upstream-Programme, so wie ihre Urheber sie geschrieben haben.
+**llamacpp** ist an zwei Stellen geändert:
+
+- Drei Patches aus neuerem Upstream-llama.cpp im C++-Teil
+  ([`llamacpp/patches/`](llamacpp/patches)): Qwen4s Tokenizer, `--ple` und
+  Qwen4s MTP-Kopf.
+- Ein Patch der Python-Bindung ([`llamacpp/bindung.patch`](llamacpp/bindung.patch)),
+  damit sie zu PrismMLs `llama.h` passt, mit einigen eigenen Parametern.
+
+Wer das Rad in ein anderes Projekt einbaut, findet die Abweichungen unter
+[„Unterschiede zu llama-cpp-python“](llamacpp/README.de.md#unterschiede-zu-llama-cpp-python).
 
 ## Dienste
 
 | Dienst | Was er ist | Upstream | Quelle hier | Releases |
 |---|---|---|---|---|
 | [qwentts](qwentts/README.de.md) | `tts-server` und `qwen-tts`: Qwen3-TTS lokal, mit OpenAI-kompatibler HTTP-Schnittstelle, Stimmklon und Stimmentwurf | [ServeurpersoCom/qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | [`qwentts/quelle/`](qwentts/quelle) | `qwentts-2edb35f-windows`, `-linux`, `-macos` |
-| [llamacpp](llamacpp/README.de.md) | llama-cpp-python-Rad mit PrismMLs llama.cpp (Bonsai-Typen PQ2_0 u. a.) und `llama-server` aus demselben Bau | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-30256a2-b1-windows`, `-linux`, `-macos` |
+| [llamacpp](llamacpp/README.de.md) | llama-cpp-python-Rad mit PrismMLs llama.cpp (Bonsai-Typen PQ2_0 u. a.) und `llama-server` aus demselben Bau | [PrismML-Eng/llama.cpp](https://github.com/PrismML-Eng/llama.cpp), [abetlen/llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | [`llamacpp/quelle/`](llamacpp/quelle), [`llamacpp/bindung/`](llamacpp/bindung) | `llamacpp-30256a2-b2-windows`, `-linux`, `-macos` |
 | [postgresql](postgresql/README.de.md) | PostgreSQL, nur der Kern: auspacken und starten, ohne Installer und ohne Systemdienst | [postgresql.org](https://www.postgresql.org) | [`postgresql/quelle/`](postgresql/quelle) | `postgresql-18.7-b1-windows`, `-linux`, `-macos` |
 
 ### Was die Programme können
@@ -112,6 +119,18 @@ werden geprüft und weitergereicht, nie verändert. Die Sperrliste wird hier gep
   Upstream-Lizenzen (`LICENSE-*`), eine `HINWEIS.txt` mit Quelle und Commit und
   `.manifest.json` (Größe und SHA-256 jeder Datei).
 - Releases sind als Vorabversion markiert, nie als „latest“.
+- **Herkunftsnachweis**: Programme und Räder bekommen beim Bau eine von GitHub
+  signierte Bescheinigung, aus welchem Workflow und Commit sie stammen. Sie
+  liegt getrennt vom Release; ein ausgetauschter Anhang fällt damit auf, auch
+  wenn seine `.sha256` mit ausgetauscht wurde. Prüfen mit der
+  [GitHub-CLI](https://cli.github.com):
+
+  ```
+  gh attestation verify <Datei> --repo Ise-Kaey/Remi-AI-Services
+  ```
+
+  Den Nachweis gibt es ab `llamacpp-30256a2-b2` und `gguf-sentry-v0.2.1`, bei
+  qwentts und postgresql ab dem nächsten Bau.
 
 ## Selbst bauen
 

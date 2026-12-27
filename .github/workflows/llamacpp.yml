@@ -84,7 +84,7 @@ jobs:
     outputs:
       varianten: ${{ steps.matrix.outputs.varianten }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           sparse-checkout: llamacpp/bau.py
@@ -119,7 +119,8 @@ jobs:
       VARIANTE: ${{ matrix.variante }}
       HERKUNFT: ${{ inputs.herkunft }}
       CUDA_REDIST: https://developer.download.nvidia.com/compute/cuda/redist
-      CUDA_RHEL8_REPO: https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+      CUDA_RHEL8_REPO: https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64
+      CUDA_RHEL8_KEY_SHA256: 27e46a2d43e125859fb8a62c3b75bf798aeb95fa6f7d9bf790c1167ed9a0b39c
       VULKAN_URL: https://sdk.lunarg.com/sdk/download
       # PrismMLs eigener Vulkan-Bau (release-prism.yml) nimmt dieselbe Version.
       VULKAN_VERSION: "1.4.313.2"
@@ -129,13 +130,13 @@ jobs:
       # ersten eigenen Lauf (06.12., win-cpu).
       VULKAN_SHA256: "34a921d951858274ca8e470e9d0a3b7624db41216b3908ccea9f73c8a1b7500e"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       # setup-python bringt Pythons fuer Ubuntu; im Container nimmt der Bau
       # das Python des Abbilds.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         if: matrix.container == ''
         with:
           python-version: "3.12"
@@ -145,14 +146,10 @@ jobs:
         run: |
           echo "/opt/python/cp312-cp312/bin" >> "$GITHUB_PATH"
 
-      # Die Strukturpruefung laedt die Bindung (llamacpp/strukturen.py,
-      # BINDUNG_PAKETE).
-      - name: Pakete der Bindung
-        run: python -m pip install typing-extensions
-
-      - name: Ninja
-        if: inputs.herkunft == 'eigen'
-        run: python -m pip install ninja
+      # Ninja, und typing-extensions: die Strukturpruefung laedt die Bindung
+      # (llamacpp/strukturen.py, BINDUNG_PAKETE).
+      - name: Bauwerkzeuge
+        run: 'python -m pip install --require-hashes --only-binary :all: -r werkzeug/bau-pakete.txt'
 
       # vswhere MIT -requires: ohne waehlt es eine Visual-Studio-Ausgabe ohne
       # C++-Werkzeuge, und vcvars64.bat fehlt dort.
@@ -229,13 +226,18 @@ jobs:
           "CUDACXX=$cuda\bin\nvcc.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "$cuda\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
-      # Im Container als root: kein sudo. Die Paketquelle bringt NVIDIAs
-      # Schluessel mit, dnf prueft jedes Paket dagegen.
+      # Im Container als root: kein sudo. NVIDIAs Schluessel kommt mit fester
+      # Summe ins System; gpgkey ohne Adresse, sonst holte dnf -y einen anderen
+      # von selbst nach. Danach prueft dnf jedes Paket dagegen.
       - name: CUDA 12.8 (Linux)
         if: inputs.herkunft == 'eigen' && matrix.variante == 'linux-cuda'
         timeout-minutes: 30
         run: |
-          curl -sSfL --retry 3 --connect-timeout 30 -o /etc/yum.repos.d/cuda-rhel8.repo "$CUDA_RHEL8_REPO"
+          curl -sSfL --retry 3 --connect-timeout 30 -o /tmp/nvidia.pub "$CUDA_RHEL8_REPO/D42D0685.pub"
+          echo "$CUDA_RHEL8_KEY_SHA256  /tmp/nvidia.pub" | sha256sum -c -
+          rpm --import /tmp/nvidia.pub
+          printf '[cuda-rhel8-x86_64]\nname=cuda-rhel8-x86_64\nbaseurl=%s\nenabled=1\ngpgcheck=1\ngpgkey=file:///tmp/nvidia.pub\n' \
+            "$CUDA_RHEL8_REPO" > /etc/yum.repos.d/cuda-rhel8.repo
           dnf install -y -q cuda-toolkit-12-8
           echo "/usr/local/cuda-12.8/bin" >> "$GITHUB_PATH"
           echo "CUDACXX=/usr/local/cuda-12.8/bin/nvcc" >> "$GITHUB_ENV"
@@ -344,7 +346,7 @@ jobs:
           python llamacpp/bau.py --variante "$VARIANTE" --startprobe "$RUNNER_TEMP/probe" --aus dist
 
       # Der Schluessel traegt die Summe: ein anderes Modell, ein anderer Cache.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: ${{ !contains(matrix.variante, 'cuda') && !contains(matrix.variante, 'vulkan') }}
         with:
           path: ${{ runner.temp }}/rauchmodell
@@ -371,7 +373,7 @@ jobs:
           rad=$(ls dist/llama_cpp_python-*.whl)
           python llamacpp/bau.py --venv-probe "$rad"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.variante }}
           path: |
@@ -392,6 +394,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -404,7 +408,7 @@ jobs:
       FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
     steps:
       # Fuer llamacpp/bau.py, werkzeug/forgejo_release.py und git ls-remote.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -413,7 +417,7 @@ jobs:
           echo "TAG=$(python3 llamacpp/bau.py --tag "$SYSTEM")" >> "$GITHUB_ENV"
 
       # Die Artefakte heissen wie die Varianten: win-*, linux-*, macos-*.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           pattern: ${{ matrix.system == 'windows' && 'win' || matrix.system }}-*
@@ -438,6 +442,23 @@ jobs:
           cat "$TAG.inhalt" >> "$TAG.sha256"
           rm "$TAG.inhalt"
 
+      # Vor dem Nachweis: sonst bescheinigte ein zweiter Lauf andere Dateien
+      # unter demselben Namen.
+      - name: Noch nicht veroeffentlicht
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG gibt es schon -- ein veroeffentlichter Stand wird nicht ersetzt."
+            exit 1
+          fi
+
+      # Signiert von GitHub: diese Dateien kommen aus diesem Workflow und Commit.
+      # Pruefen: gh attestation verify <datei> --repo Ise-Kaey/Remi-AI-Services.
+      # VOR dem Release: ohne Nachweis keines.
+      - name: Herkunftsnachweis
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*
+
       # EIN STAND, EIN TAG, NIE ERSETZT. Die Bauten sind nicht bitgleich; wer
       # die Pruefsummen festhaelt (Remi AI tut das), scheiterte nach einem
       # zweiten Lauf an jeder Installation. Ein neuer Stand heisst: neuer
@@ -446,10 +467,6 @@ jobs:
       - name: Release anlegen
         run: |
           ls -l dist
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG gibt es schon -- ein veroeffentlichter Stand wird nicht ersetzt."
-            exit 1
-          fi
           gh release create "$TAG" dist/* --prerelease --latest=false \
             --target "$ZIEL_COMMIT" --title "llamacpp $TAG" \
             --notes "llama-server und das llama-cpp-python-Rad aus PrismMLs llama.cpp ($SYSTEM), aus EINEM Bau je Variante: llamacpp/quelle/ und llamacpp/bindung/ dieses Repos. Varianten, Urheber und Lizenzen: llamacpp/README.md; Lizenzen und Quelle in jedem Archiv (LICENSE-*, HINWEIS.txt) und in jedem Rad (llama_cpp/lib/)."

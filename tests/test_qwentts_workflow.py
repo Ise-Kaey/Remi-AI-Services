@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-from tests import WURZEL, bau
+from tests import ACTIONS, WURZEL, bau
 
 DATEI = os.path.join(WURZEL, ".github", "workflows", "qwentts.yml")
 
@@ -85,7 +85,8 @@ class TestQwenttsWorkflow(unittest.TestCase):
     def test_rechte_nur_im_veroeffentlichungsjob(self):
         self.assertEqual(self.wf["permissions"], {})
         for name, job in self.wf["jobs"].items():
-            erwartet = {"contents": "write"} if name == "veroeffentlichen" else {"contents": "read"}
+            erwartet = ({"contents": "write", "id-token": "write", "attestations": "write"}
+                        if name == "veroeffentlichen" else {"contents": "read"})
             self.assertEqual(job["permissions"], erwartet, name)
 
     def test_veroeffentlichen_nur_nach_dem_bauen_und_nur_auf_wunsch(self):
@@ -120,9 +121,9 @@ class TestQwenttsWorkflow(unittest.TestCase):
         for schritt in _alle_schritte(self.wf):
             uses = schritt.get("uses", "")
             if uses.startswith("actions/checkout"):
-                self.assertEqual(uses, "actions/checkout@v7")
+                self.assertEqual(uses, ACTIONS["actions/checkout"])
             if uses.startswith("actions/setup-python"):
-                self.assertEqual(uses, "actions/setup-python@v6")
+                self.assertEqual(uses, ACTIONS["actions/setup-python"])
 
     def test_ruft_das_bauskript(self):
         aufrufe = [s["run"] for s in _alle_schritte(self.wf)
@@ -141,7 +142,7 @@ class TestQwenttsWorkflow(unittest.TestCase):
         anlegen = [s["run"] for s in _alle_schritte(self.wf)
                    if "gh release create" in s.get("run", "")]
         self.assertEqual(len(anlegen), 1)
-        vorher, _, nachher = anlegen[0].partition("gh release create")
+        vorher, _, nachher = zeilen.partition("gh release create")
         self.assertIn("gh release view", vorher)
         self.assertIn("exit 1", vorher)
         self.assertIn("--prerelease --latest=false", nachher)
@@ -179,7 +180,7 @@ class TestQwenttsWorkflow(unittest.TestCase):
             tests = yaml.safe_load(f)
         checkouts = [s["uses"] for job in tests["jobs"].values() for s in job["steps"]
                      if s.get("uses", "").startswith("actions/checkout")]
-        self.assertEqual(checkouts, ["actions/checkout@v7"])
+        self.assertEqual(checkouts, [ACTIONS["actions/checkout"]])
 
     def test_cuda_windows_aus_redist_archiven(self):
         # Der Netzwerkinstaller hing im ersten Lauf (03.12.2026) ohne jede

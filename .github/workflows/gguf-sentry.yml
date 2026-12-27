@@ -25,13 +25,15 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       ZIEL_COMMIT: ${{ github.sha }}
       FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -40,7 +42,8 @@ jobs:
           version=$(python3 -c 'import sys; sys.path.insert(0, "gguf-sentry/src"); import gguf_sentry; print(gguf_sentry.__version__)')
           echo "TAG=gguf-sentry-v$version" >> "$GITHUB_ENV"
           python3 -m venv bau
-          bau/bin/pip wheel ./gguf-sentry --no-deps -w dist
+          bau/bin/python -m pip install --require-hashes --only-binary :all: -r werkzeug/bau-pakete.txt
+          bau/bin/pip wheel ./gguf-sentry --no-deps --no-build-isolation -w dist
           (cd dist && sha256sum *.whl > gguf-sentry.sha256)
 
       - name: Probe
@@ -54,12 +57,28 @@ jobs:
           grep -q BLOCKED fund.txt
           "$GITHUB_WORKSPACE/leer/bin/gguf-sentry" computer
 
-      - name: Veroeffentlichen
+      # Vor dem Nachweis: sonst bescheinigte ein zweiter Lauf andere Dateien
+      # unter demselben Namen.
+      - name: Schon da
         run: |
           if fertig=$(gh release view "$TAG" --json isDraft,assets --jq '(.isDraft | not) and (.assets | length == 2)' 2>/dev/null); then
             if [ "$fertig" = "true" ]; then echo "$TAG steht schon -- fuer eine neue Fassung die Version erhoehen"; exit 0; fi
             echo "$TAG ist halb angelegt: das Release von Hand loeschen, dann neu starten"; exit 1
           fi
+          echo "NEU=ja" >> "$GITHUB_ENV"
+
+      # Signiert von GitHub: diese Dateien kommen aus diesem Workflow und Commit.
+      # Pruefen: gh attestation verify <datei> --repo Ise-Kaey/Remi-AI-Services.
+      # VOR dem Release: ohne Nachweis keines.
+      - name: Herkunftsnachweis
+        if: env.NEU == 'ja'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*
+
+      - name: Veroeffentlichen
+        if: env.NEU == 'ja'
+        run: |
           gh release create "$TAG" --prerelease --latest=false --target "$ZIEL_COMMIT" \
             --title "$TAG" --notes "Scans GGUF, ONNX, safetensors and PyTorch models for malware. Install: pip install <the wheel below>. Docs: gguf-sentry/README.md." \
             dist/*.whl dist/gguf-sentry.sha256

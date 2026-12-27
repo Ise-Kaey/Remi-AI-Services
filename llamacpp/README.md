@@ -20,6 +20,7 @@ from ONE CMake run: both carry byte-identical libraries.
 | 2 | Own CMake build from [`quelle/`](quelle), server archive and wheel from one build | `llamacpp-ba8becb-b1-windows`, `-linux`, `-macos` |
 | 3 | Build 2: three patches from upstream llama.cpp on top of `quelle/`, more wheel parameters | `llamacpp-ba8becb-b2-windows`, `-linux`, `-macos` |
 | 4 | New PrismML state of 2026-12-24, same patches; several instances share one model (`modell_von`) | `llamacpp-30256a2-b1-windows`, `-linux`, `-macos` |
+| 5 | Build 2 of the same state: safer library lookup in the binding, stricter structure check, provenance | `llamacpp-30256a2-b2-windows`, `-linux`, `-macos` |
 
 ## Patches on top of quelle/
 
@@ -78,7 +79,7 @@ Wheel name: `llama_cpp_python-0.3.38+prism.b12397.30256a2.<kind>.b<build>-py3-no
 ## Installing the wheel on its own
 
 ```
-pip install llama_cpp_python-0.3.38+prism.b12397.30256a2.cpu.b1-py3-none-win_amd64.whl
+pip install llama_cpp_python-0.3.38+prism.b12397.30256a2.cpu.b2-py3-none-win_amd64.whl
 ```
 
 pip installs the dependencies as usual: `typing-extensions`, `numpy`,
@@ -90,7 +91,7 @@ The `cuda` extra installs the runtime from pip
 (`nvidia-cuda-runtime-cu12`, `nvidia-cublas-cu12`):
 
 ```
-pip install "llama_cpp_python-0.3.38+prism.b12397.30256a2.cu128.b1-py3-none-win_amd64.whl[cuda]"
+pip install "llama_cpp_python-0.3.38+prism.b12397.30256a2.cu128.b2-py3-none-win_amd64.whl[cuda]"
 ```
 
 These packages put the libraries under `site-packages/nvidia/*/bin` (Windows)
@@ -110,9 +111,9 @@ CUDA 12.
 No wheel leaves the build unchecked:
 
 1. **Structure check**: a small C++ program compiled against PrismML's
-   `llama.h` prints `sizeof`/`offsetof` of every bound struct and the value of
-   every constant; the build compares them with what the ctypes binding
-   assumes. A single shifted field would load fine and then read every
+   `llama.h` prints `sizeof`, `offsetof` and field types of every bound struct,
+   the value of every constant and the prototype of every bound function; the
+   build compares them with what the ctypes binding assumes. A single shifted field would load fine and then read every
    parameter behind it wrong.
 2. **Integrity**: every entry is read in full (CRC-32), compared with
    `RECORD`, no symlinks, name and metadata agree. Background: the upstream
@@ -185,6 +186,45 @@ RTX 5070 Ti, answers in t/s:
 - The wheel does not load an MTP head: speculative decoding with Qwen4's MTP
   is `llama-server`'s job.
 
+## Differences from llama-cpp-python
+
+For everyone who uses the wheel instead of the regular llama-cpp-python 0.3.38.
+It has the same name and replaces an installed one; both in one environment do
+not work.
+
+**Missing**, because PrismML's `llama.h` does not have it:
+
+- In `llama_cpp.mtmd_cpp`, 20 functions, mostly for speech output, voices and
+  media metadata (`mtmd_gen_audio_g2p`, `mtmd_helper_get_media_meta`,
+  `mtmd_helper_resampler_*` ...), with their fields and constants. Images work
+  since `30256a2-b2`, through the vision chat handlers (`MTMDChatHandler` ...)
+  as well; before, the whole module was missing.
+- `llama_cpp.llama_cpp_ext`.
+- The functions for NextN (`llama_*_nextn*`, `llama_set_ctx_state_src`,
+  `llama_get_ctx_other`), DFlash (`llama_model_dflash_*`,
+  `llama_model_target_layer_ids*`, `LLAMA_DFLASH_VARIANT_*`), per-layer inputs
+  (`llama_*_embeddings_layer_inp*`), `llama_*embd*_row` and
+  `llama_model_meta_arr_*`.
+- The context parameter field `moe_cache_cpu_share`.
+
+**Different:**
+
+- The C++ part is PrismML's fork with [three patches](#patches-on-top-of-quelle).
+  One of them changes `llama_model_load_from_splits`: additional files after
+  the numbered splits are allowed. `ple_path` relies on it.
+- The numeric values of some `GGML_TYPE_*` and `LLAMA_FTYPE_*` and the layout
+  of two structs follow PrismML. Your own ctypes code against upstream's
+  `llama.h` does not fit.
+- On Windows, since `30256a2-b2` the binding looks for its DLLs only in the
+  wheel, in the folders given to `os.add_dll_directory` and in the system, and
+  it no longer changes `PATH`. Before, a `ggml.dll` in the working directory
+  won. ggml itself still looks for the CUDA runtime in `PATH`; in the wheel's
+  folder `llama_cpp/lib` it is found as well.
+- A second, foreign copy of ggml in the same process (another package with its
+  own `ggml.dll` or `libggml.so.0`) remains a risk: the system hands out
+  libraries of the same name only once. If you cannot rule that out, run
+  `llama-server` as a separate process.
+
 ## Changes to the binding
 
 The Python part of llama-cpp-python 0.3.38 (commit `12b4de4`) is copied
@@ -203,9 +243,13 @@ it to PrismML's `llama.h`:
 - Backends are loaded on import: the libraries are built with
   `GGML_BACKEND_DL`, so CPU variants, CUDA, Metal and Vulkan are separate
   libraries that ggml loads only when asked. Without this every model fails
-  with "no backends are loaded".
-- The multimodal binding (`mtmd_cpp.py`) is left out; PrismML's `mtmd.h` lacks
-  20 of its functions. `libmtmd` itself is still in the wheel.
+  with "no backends are loaded". Since `30256a2-b2` the binding asks the copy of
+  ggml that `libllama` has already loaded; before, a set `LD_LIBRARY_PATH`
+  could lead to two copies.
+- Since `30256a2-b2` the multimodal binding (`mtmd_cpp.py`) is included,
+  following PrismML's `mtmd.h`: without the 20 functions it lacks, and with its
+  structs. Tested with images on Ternary-Bonsai-2.5-27B with its mmproj
+  (Windows, CUDA); audio and video are untested.
 - Since `ba8becb-b2`, `Llama(...)` takes:
   - `n_cpu_moe=N`: the MoE experts of the first N layers stay in host memory
     (like `--n-cpu-moe`); below 0 is an error, as at the server;
@@ -223,9 +267,12 @@ it to PrismML's `llama.h`:
 - Since `30256a2-b1`, `Llama(...)` also takes `modell_von=<instance>`: the new
   instance uses the weights of the given one (same file, otherwise
   `ValueError`) and only creates its own context. The model parameters
-  (`n_gpu_layers` etc.) are taken over, passed ones are ignored; context,
+  (`n_gpu_layers` etc.) are taken over, passed ones are ignored (since
+  `30256a2-b2` with a warning if they are neither the default nor the value of the
+  shared model); context,
   chat and output parameters are up to the caller. Several instances may compute at the
-  same time; the model is freed with the last one. With a context of 8192
+  same time; the model is freed with the last one. An
+  instance copied with `pickle` loads its own weights. With a context of 8192
   tokens, one more instance of Ternary-Bonsai-2-9B costs 888 instead of
   2992 MiB, of Ternary-Bonsai-2-4B 918 instead of 1954 MiB.
 - Pieces longer than 32 bytes: `llama_token_to_piece` reports the size it

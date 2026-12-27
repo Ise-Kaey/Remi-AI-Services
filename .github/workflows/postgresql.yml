@@ -43,7 +43,7 @@ jobs:
     outputs:
       varianten: ${{ steps.matrix.outputs.varianten }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           sparse-checkout: postgresql/bau.py
@@ -69,11 +69,11 @@ jobs:
     env:
       VARIANTE: ${{ matrix.variante }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         if: matrix.container == ''
         with:
           python-version: "3.12"
@@ -85,7 +85,7 @@ jobs:
           dnf install -y -q bison flex perl
 
       - name: Meson und Ninja
-        run: python -m pip install meson==1.12.1 ninja==1.13.2
+        run: 'python -m pip install --require-hashes --only-binary :all: -r werkzeug/bau-pakete.txt'
 
       # Perl bringt der Runner mit. Entpackt bleibt alles beisammen: win_bison
       # sucht seine Vorlagen in data/ neben sich.
@@ -140,7 +140,7 @@ jobs:
           cd /opt/probe
           runuser -u probe -- "$(command -v python)" /opt/probe/probe.py /opt/probe/paket
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.variante }}
           path: dist/postgresql-*
@@ -156,6 +156,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -168,7 +170,7 @@ jobs:
       FORGEJO_REPO: Ise_Kaey/Remi-AI-Services
     steps:
       # Fuer postgresql/bau.py, werkzeug/forgejo_release.py und git ls-remote.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -177,7 +179,7 @@ jobs:
           echo "TAG=$(python3 postgresql/bau.py --tag "$SYSTEM")" >> "$GITHUB_ENV"
 
       # Die Artefakte heissen wie die Varianten: win-*, linux-*, macos-*.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           pattern: ${{ matrix.system == 'windows' && 'win' || matrix.system }}-*
@@ -200,6 +202,23 @@ jobs:
           cat "$TAG.inhalt" >> "$TAG.sha256"
           rm "$TAG.inhalt"
 
+      # Vor dem Nachweis: sonst bescheinigte ein zweiter Lauf andere Dateien
+      # unter demselben Namen.
+      - name: Noch nicht veroeffentlicht
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG gibt es schon -- ein veroeffentlichter Stand wird nicht ersetzt."
+            exit 1
+          fi
+
+      # Signiert von GitHub: diese Dateien kommen aus diesem Workflow und Commit.
+      # Pruefen: gh attestation verify <datei> --repo Ise-Kaey/Remi-AI-Services.
+      # VOR dem Release: ohne Nachweis keines.
+      - name: Herkunftsnachweis
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*
+
       # EIN STAND, EIN TAG, NIE ERSETZT. Die Builds sind nicht bitgleich; wer
       # die Pruefsummen festhaelt (Remi AI tut das), scheiterte nach einem
       # zweiten Lauf an jeder Installation. Eine neue Version heisst neuer
@@ -208,10 +227,6 @@ jobs:
       - name: Release anlegen
         run: |
           ls -l dist
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG gibt es schon -- ein veroeffentlichter Stand wird nicht ersetzt."
-            exit 1
-          fi
           gh release create "$TAG" dist/* --prerelease --latest=false \
             --target "$ZIEL_COMMIT" --title "$TAG" \
             --notes "PostgreSQL, nur der Kern ($SYSTEM), gebaut aus dem unveraenderten Archiv in postgresql/quelle/ dieses Repos. Inhalt, Einrichtung und Grenzen: postgresql/README.md. Lizenz und Quelle in jedem Archiv (LICENSE-PostgreSQL, HINWEIS.txt)."

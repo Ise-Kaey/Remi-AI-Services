@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-from tests import WURZEL, pgbau
+from tests import ACTIONS, WURZEL, pgbau
 
 DATEI = os.path.join(WURZEL, ".github", "workflows", "postgresql.yml")
 
@@ -61,7 +61,8 @@ class TestPostgresqlWorkflow(unittest.TestCase):
     def test_rechte_nur_im_veroeffentlichungsjob(self):
         self.assertEqual(self.wf["permissions"], {})
         for name, job in self.wf["jobs"].items():
-            erwartet = {"contents": "write"} if name == "veroeffentlichen" else {"contents": "read"}
+            erwartet = ({"contents": "write", "id-token": "write", "attestations": "write"}
+                        if name == "veroeffentlichen" else {"contents": "read"})
             self.assertEqual(job["permissions"], erwartet, name)
 
     def test_veroeffentlichen_nur_nach_dem_bauen_und_nur_auf_wunsch(self):
@@ -111,7 +112,7 @@ class TestPostgresqlWorkflow(unittest.TestCase):
     def test_checkout_kann_sha256(self):
         for schritt in _schritte(self.wf):
             if schritt.get("uses", "").startswith("actions/checkout"):
-                self.assertEqual(schritt["uses"], "actions/checkout@v7")
+                self.assertEqual(schritt["uses"], ACTIONS["actions/checkout"])
                 self.assertIs(schritt["with"]["persist-credentials"], False)
 
 

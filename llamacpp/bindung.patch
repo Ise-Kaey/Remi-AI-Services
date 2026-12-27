@@ -1,12 +1,15 @@
 Anpassung von llama-cpp-python 0.3.38 an PrismMLs llama.h (prism-b12397-30256a2)
 und die eigenen Parameter aus Remi-AI-Services: n_cpu_moe, tensor_overrides,
-lazy_mode, ple_path, moe_cache_mib, special_ausgeben, modell_von. Nur Python,
-kein C.
+lazy_mode, ple_path, moe_cache_mib, special_ausgeben, modell_von. Dazu der
+Bibliothekslader: unter Windows ohne Arbeitsordner in der Suche, ggml aus der
+Kopie, die llama selbst nutzt. mtmd_cpp.py folgt PrismMLs mtmd.h. Nur Python;
+ple_path braucht aber
+patches/02-ple-shards.patch (llama_model_load_from_splits).
 
 diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
 --- a/llama_cpp/llama_cpp.py
 +++ b/llama_cpp/llama_cpp.py
-@@ -43,6 +43,65 @@
+@@ -43,6 +43,59 @@ _base_path = (
  # Load the library
  _lib = load_shared_library(_lib_base_name, _base_path)
  
@@ -18,61 +21,55 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
 +# seine Backends schon registriert -- dann geschieht nichts. ggml laedt in
 +# Release-Bauten STUMM: bleibt danach kein Backend (fehlt z. B. libomp.dll),
 +# ist das hier ein lauter Fehler statt eines Raetsels beim ersten Modell.
-+_GGML_NAMEN = {
-+    "win32": ("ggml.dll",),
-+    "darwin": ("libggml.0.dylib", "libggml.dylib"),
-+}
-+
-+
-+def _ggml_backends_laden(base_path: pathlib.Path) -> bool:
++def _ggml_bibliothek(stamm: str) -> ctypes.CDLL:
++    # Die Kopie, die llama selbst benutzt: dlsym sucht auch in den Abhaengigkeiten
++    # von libllama, GetProcAddress nicht -- dort das geladene Modul ueber den Namen.
 +    import sys
 +
-+    for name in _GGML_NAMEN.get(sys.platform, ("libggml.so.0", "libggml.so")):
-+        pfad = base_path / name
-+        if not pfad.exists():
-+            continue
-+        ggml = ctypes.CDLL(str(pfad), mode=ctypes.RTLD_GLOBAL)
-+        ggml.ggml_backend_reg_count.argtypes = []
-+        ggml.ggml_backend_reg_count.restype = ctypes.c_size_t
-+        if ggml.ggml_backend_reg_count() > 0:
-+            return False
-+        ggml.ggml_backend_load_all_from_path.argtypes = [ctypes.c_char_p]
-+        ggml.ggml_backend_load_all_from_path.restype = None
-+        ggml.ggml_backend_load_all_from_path(str(base_path).encode("utf-8"))
-+        if ggml.ggml_backend_reg_count() == 0:
-+            raise RuntimeError("no ggml backend could be loaded from %s" % base_path)
-+        return True
-+    return False
++    datei = stamm + ".dll"
++    if sys.platform == "win32" and (_base_path / datei).exists():
++        return ctypes.CDLL(datei)
++    return _lib
 +
 +
-+_ggml_backends_laden(_base_path)
++def _ggml_backends_laden(ggml: ctypes.CDLL, base_path: pathlib.Path) -> bool:
++    if ggml.ggml_backend_reg_count() > 0:
++        return False
++    # ggml laedt die Backends mit LoadLibraryW: ihre OpenMP-Laufzeit und ein
++    # danebengelegtes CUDA faende Windows nur im System und im PATH, nicht hier.
++    for muster in ("vcomp140.dll", "libomp.dll", "cudart64_*.dll", "cublasLt64_*.dll", "cublas64_*.dll"):
++        for datei in base_path.glob(muster):
++            ctypes.CDLL(str(datei))
++    ggml.ggml_backend_load_all_from_path(str(base_path).encode("utf-8"))
++    if ggml.ggml_backend_reg_count() == 0:
++        raise RuntimeError("no ggml backend could be loaded from %s" % base_path)
++    return True
++
++
++_ggml = _ggml_bibliothek("ggml")
++_ggml.ggml_backend_reg_count.argtypes = []
++_ggml.ggml_backend_reg_count.restype = ctypes.c_size_t
++_ggml.ggml_backend_load_all_from_path.argtypes = [ctypes.c_char_p]
++_ggml.ggml_backend_load_all_from_path.restype = None
++_ggml_backends_laden(_ggml, _base_path)
 +
 +
 +# Remi-AI-Services: der Puffertyp des Hauptspeichers fuer
 +# llama_model_tensor_buft_override (wie --n-cpu-moe und -ot ...=CPU am
 +# llama-server). Er liegt in ggml-base, nicht in libllama.
-+_GGML_BASE_NAMEN = {
-+    "win32": ("ggml-base.dll",),
-+    "darwin": ("libggml-base.0.dylib", "libggml-base.dylib"),
-+}
++_ggml_base = _ggml_bibliothek("ggml-base")
++_ggml_base.ggml_backend_cpu_buffer_type.argtypes = []
++_ggml_base.ggml_backend_cpu_buffer_type.restype = ctypes.c_void_p
 +
 +
 +def ggml_backend_cpu_buffer_type() -> ctypes.c_void_p:
-+    import sys
++    return ctypes.c_void_p(_ggml_base.ggml_backend_cpu_buffer_type())
 +
-+    for name in _GGML_BASE_NAMEN.get(sys.platform, ("libggml-base.so.0", "libggml-base.so")):
-+        pfad = _base_path / name
-+        if pfad.exists():
-+            basis = ctypes.CDLL(str(pfad))
-+            basis.ggml_backend_cpu_buffer_type.argtypes = []
-+            basis.ggml_backend_cpu_buffer_type.restype = ctypes.c_void_p
-+            return ctypes.c_void_p(basis.ggml_backend_cpu_buffer_type())
-+    raise RuntimeError("ggml-base not found in %s" % _base_path)
 +
  ctypes_function = ctypes_function_for_shared_library(_lib)
  
  
-@@ -91,7 +150,12 @@
+@@ -91,7 +144,12 @@ def _warn_deprecated(symbol: str, hint: str) -> None:
  #     GGML_TYPE_NVFP4   = 40,
  #     GGML_TYPE_Q1_0    = 41,
  #     GGML_TYPE_Q2_0    = 42,
@@ -86,7 +83,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  # };
  GGML_TYPE_F32 = 0
  GGML_TYPE_F16 = 1
-@@ -125,7 +189,12 @@
+@@ -125,7 +183,12 @@ GGML_TYPE_MXFP4 = 39
  GGML_TYPE_NVFP4 = 40
  GGML_TYPE_Q1_0 = 41
  GGML_TYPE_Q2_0 = 42
@@ -100,7 +97,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  
  # from ggml-backend.h
  # typedef bool (*ggml_backend_sched_eval_callback)(struct ggml_tensor * t, bool ask, void * user_data);
-@@ -163,13 +232,13 @@
+@@ -163,13 +226,13 @@ LLAMA_FILE_MAGIC_GGSQ = 0x67677371
  
  # define LLAMA_SESSION_MAGIC   LLAMA_FILE_MAGIC_GGSN
  LLAMA_SESSION_MAGIC = LLAMA_FILE_MAGIC_GGSN
@@ -118,7 +115,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  
  # struct llama_vocab;
  llama_vocab_p = NewType("llama_vocab_p", int)
-@@ -460,6 +529,11 @@
+@@ -460,6 +523,11 @@ LLAMA_FTYPE_MOSTLY_MXFP4_MOE = 38
  LLAMA_FTYPE_MOSTLY_NVFP4 = 39
  LLAMA_FTYPE_MOSTLY_Q1_0 = 40
  LLAMA_FTYPE_MOSTLY_Q2_0 = 41
@@ -130,7 +127,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  LLAMA_FTYPE_GUESSED = 1024
  
  # enum llama_rope_scaling_type {
-@@ -558,21 +632,6 @@
+@@ -558,21 +626,6 @@ LLAMA_CONTEXT_TYPE_DEFAULT = 0
  LLAMA_CONTEXT_TYPE_MTP = 1
  
  
@@ -152,7 +149,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  # typedef struct llama_token_data {
  #     llama_token id; // token id
  #     float logit;    // log-odds of the token
-@@ -836,7 +895,28 @@
+@@ -836,7 +889,28 @@ class llama_model_imatrix_data(ctypes.Structure):
  # };
  
  
@@ -181,7 +178,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  #     // NULL-terminated list of devices to use for offloading (if NULL, all available devices are used)
  #     ggml_backend_dev_t * devices;
  
-@@ -879,6 +959,7 @@
+@@ -879,6 +953,7 @@ class llama_model_params(ctypes.Structure):
      """Parameters for llama_model
  
      Attributes:
@@ -189,7 +186,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
          devices (ctypes.Array[ggml_backend_dev_t]): NULL-terminated list of devices to use for offloading (if NULL, all available devices are used)
          tensor_buft_overrides (ctypes.Array[llama_model_tensor_buft_override]): NULL-terminated list of buffer types to use for tensors that match a pattern
          n_gpu_layers (int): number of layers to store in VRAM, a negative value means all layers
-@@ -898,6 +979,7 @@
+@@ -898,6 +973,7 @@ class llama_model_params(ctypes.Structure):
          load_mtp (bool): whether to load MTP layers"""
  
      if TYPE_CHECKING:
@@ -197,7 +194,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
          devices: CtypesArray[ctypes.c_void_p]  # NOTE: unused
          tensor_buft_overrides: CtypesArray[
              llama_model_tensor_buft_override
-@@ -919,6 +1001,7 @@
+@@ -919,6 +995,7 @@ class llama_model_params(ctypes.Structure):
          load_mtp: bool
  
      _fields_ = [
@@ -205,7 +202,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
          ("devices", ctypes.c_void_p),  # NOTE: unnused
          ("tensor_buft_overrides", ctypes.c_void_p),  # NOTE: unused
          ("n_gpu_layers", ctypes.c_int32),
-@@ -981,6 +1064,7 @@
+@@ -981,6 +1058,7 @@ class llama_sampler_seq_config(ctypes.Structure):
  #     float    yarn_beta_fast;   // YaRN low correction dim
  #     float    yarn_beta_slow;   // YaRN high correction dim
  #     uint32_t yarn_orig_ctx;    // YaRN original context size
@@ -213,7 +210,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  
  #     ggml_backend_sched_eval_callback cb_eval;
  #     void * cb_eval_user_data;
-@@ -1038,12 +1122,13 @@
+@@ -1038,12 +1116,13 @@ class llama_context_params(ctypes.Structure):
          yarn_beta_fast (float): YaRN low correction dim
          yarn_beta_slow (float): YaRN high correction dim
          yarn_orig_ctx (int): YaRN original context size
@@ -228,7 +225,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
          abort_callback (ggml_abort_callback): abort callback if it returns true, execution of llama_decode() will be aborted
          abort_callback_data (ctypes.ctypes.c_void_p): data for abort_callback
          embeddings (bool): if true, extract embeddings (together with logits)
-@@ -1055,6 +1140,7 @@
+@@ -1055,6 +1134,7 @@ class llama_context_params(ctypes.Structure):
          samplers (ctypes.POINTER(llama_sampler_seq_config)): backend sampler chain configuration
          n_samplers (int): number of backend sampler chain configurations
          ctx_other (llama_context_p): source, target, or parent context
@@ -236,7 +233,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
      """
  
      if TYPE_CHECKING:
-@@ -1079,12 +1165,13 @@
+@@ -1079,12 +1159,13 @@ class llama_context_params(ctypes.Structure):
          yarn_beta_fast: float
          yarn_beta_slow: float
          yarn_orig_ctx: int
@@ -251,7 +248,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
          abort_callback: Callable[[ctypes.c_void_p], bool]
          abort_callback_data: ctypes.c_void_p
          embeddings: bool
-@@ -1096,6 +1183,7 @@
+@@ -1096,6 +1177,7 @@ class llama_context_params(ctypes.Structure):
          samplers: ctypes.POINTER(llama_sampler_seq_config)
          n_samplers: int
          ctx_other: llama_context_p
@@ -259,7 +256,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  
      _fields_ = [
          ("n_ctx", ctypes.c_uint32),
-@@ -1119,12 +1207,13 @@
+@@ -1119,12 +1201,13 @@ class llama_context_params(ctypes.Structure):
          ("yarn_beta_fast", ctypes.c_float),
          ("yarn_beta_slow", ctypes.c_float),
          ("yarn_orig_ctx", ctypes.c_uint32),
@@ -274,7 +271,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
          ("abort_callback", ggml_abort_callback),
          ("abort_callback_data", ctypes.c_void_p),
          ("embeddings", ctypes.c_bool),
-@@ -1136,6 +1225,7 @@
+@@ -1136,6 +1219,7 @@ class llama_context_params(ctypes.Structure):
          ("samplers", ctypes.POINTER(llama_sampler_seq_config)),
          ("n_samplers", ctypes.c_size_t),
          ("ctx_other", llama_context_p_ctypes),
@@ -282,7 +279,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
      ]
  
  
-@@ -1932,26 +2022,6 @@
+@@ -1932,26 +2016,6 @@ def llama_model_meta_val_str_by_index(
  # // - tokenizer.tts_dict.*
  
  
@@ -309,7 +306,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  # // Get a string describing the model type
  # LLAMA_API int32_t llama_model_desc(const struct llama_model * model, char * buf, size_t buf_size);
  @ctypes_function(
-@@ -2091,41 +2161,6 @@
+@@ -2091,41 +2155,6 @@ def llama_model_quantize(
  # //
  
  
@@ -351,7 +348,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  # //
  # // Adapters
  # //
-@@ -3263,33 +3298,6 @@
+@@ -3263,33 +3292,6 @@ def llama_batch_ext_set_embd_state(
  ) -> bool: ...
  
  
@@ -385,7 +382,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  # // Set if output embeddings should be available for the token at index idx in the batch
  # // Note: for now, this is equivalent to setting the output logits
  # LLAMA_API bool llama_batch_ext_set_output_embd(
-@@ -3562,163 +3570,6 @@
+@@ -3562,163 +3564,6 @@ def llama_get_embeddings_seq(
  # //
  
  
@@ -549,7 +546,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
  # // Get the backend sampled token for the ith token.
  # // With multiple outputs, sampler state advances when the token is accepted,
  # // not when it is read through this function.
-@@ -5216,6 +5067,7 @@
+@@ -5216,6 +5061,7 @@ class llama_opt_params(ctypes.Structure):
              ctypes.c_void_p,
          ),  # ggml_opt_get_optimizer_params - not implemented here
          ("get_opt_pars_ud", ctypes.c_void_p),
@@ -560,7 +557,7 @@ diff --git a/llama_cpp/llama_cpp.py b/llama_cpp/llama_cpp.py
 diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
 --- a/llama_cpp/llama.py
 +++ b/llama_cpp/llama.py
-@@ -25,6 +25,7 @@
+@@ -25,6 +25,7 @@ from typing import (
      Deque,
      Callable,
      Dict,
@@ -568,7 +565,7 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
  )
  from collections import deque
  from pathlib import Path
-@@ -70,6 +71,10 @@
+@@ -70,6 +71,10 @@ class Llama:
          use_mmap: bool = True,
          use_mlock: bool = False,
          kv_overrides: Optional[Dict[str, Union[bool, int, float, str]]] = None,
@@ -579,7 +576,7 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
          # Context Params
          seed: int = llama_cpp.LLAMA_DEFAULT_SEED,
          n_ctx: int = 512,
-@@ -95,6 +100,7 @@
+@@ -95,6 +100,7 @@ class Llama:
          flash_attn: bool = False,
          op_offload: Optional[bool] = None,
          swa_full: Optional[bool] = None,
@@ -587,7 +584,7 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
          # Sampling Params
          no_perf: bool = False,
          last_n_tokens_size: int = 64,
-@@ -117,6 +123,8 @@
+@@ -117,6 +123,8 @@ class Llama:
          # Misc
          spm_infill: bool = False,
          verbose: bool = True,
@@ -596,7 +593,7 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
          # Extra Params
          **kwargs,  # type: ignore
      ):
-@@ -156,6 +164,13 @@
+@@ -156,6 +164,13 @@ class Llama:
              use_mmap: Use mmap if possible.
              use_mlock: Force the system to keep the model in RAM.
              kv_overrides: Key-value overrides for the model.
@@ -605,12 +602,51 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
 +            lazy_mode: llama_lazy_mode (0 off, 1 auto, 2 on), None = library default.
 +            ple_path: Extra GGUF holding the per-layer embedding table (like --ple).
 +            moe_cache_mib: Device cache in MiB for experts kept in host memory, 0 = off.
-+            modell_von: Share the weights of this loaded instance (same model_path) instead of loading them again; only the context is new, model parameters are taken over. The weights are freed with the last instance.
++            modell_von: Share the weights of this loaded instance (same model_path) instead of loading them again; only the context is new, model parameters are taken over (differing ones given here are ignored with a warning). The weights are freed with the last instance. A pickled copy loads its own weights.
 +            special_ausgeben: Detokenize special tokens in completions (e.g. Qwen4's </think>), unless a caller passes special.
              seed: RNG seed, -1 for random
              n_ctx: Text context, 0 = from model
              n_batch: Prompt processing maximum batch size
-@@ -308,6 +323,34 @@
+@@ -203,6 +218,38 @@ class Llama:
+ 
+         set_verbose(verbose)
+ 
++        if modell_von is not None:
++            # Remi-AI-Services: das geteilte Modell behaelt seine Parameter.
++            dort = modell_von.__getstate__()
++            aufteilung, dort_aufteilung = (
++                None if w is None else list(w) for w in (tensor_split, dort.get("tensor_split"))
++            )
++            dort = {**dort, "tensor_split": dort_aufteilung}
++            ignoriert = [
++                name
++                for name, wert, vorgabe in (
++                    ("n_gpu_layers", 0x7FFFFFFF if n_gpu_layers == -1 else n_gpu_layers, 0),
++                    ("split_mode", split_mode, llama_cpp.LLAMA_SPLIT_MODE_LAYER),
++                    ("main_gpu", main_gpu, 0),
++                    ("tensor_split", aufteilung, None),
++                    ("vocab_only", vocab_only, False),
++                    ("use_mmap", use_mmap, True),
++                    ("use_mlock", use_mlock, False),
++                    ("kv_overrides", kv_overrides or None, None),
++                    ("n_cpu_moe", n_cpu_moe, 0),
++                    ("tensor_overrides", tensor_overrides or None, None),
++                    ("lazy_mode", lazy_mode, None),
++                    ("ple_path", ple_path or None, None),
++                )
++                if wert != vorgabe and wert != dort[name]
++            ]
++            if ignoriert:
++                warnings.warn(
++                    "modell_von shares a loaded model, these model parameters are ignored: "
++                    + ", ".join(ignoriert),
++                    stacklevel=2,
++                )
++
+         if not Llama.__backend_initialized:
+             with suppress_stdout_stderr(disable=verbose):
+                 llama_cpp.llama_backend_init()
+@@ -308,6 +355,34 @@ class Llama:
              ].key = b"\0"  # ensure sentinel element is zeroed
              self.model_params.kv_overrides = self._kv_overrides_array
  
@@ -645,7 +681,7 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
          self.n_batch = min(n_ctx, n_batch)  # ???
          self.n_threads = n_threads or max(multiprocessing.cpu_count() // 2, 1)
          self.n_threads_batch = n_threads_batch or multiprocessing.cpu_count()
-@@ -363,6 +406,11 @@
+@@ -363,6 +438,11 @@ class Llama:
          if swa_full is not None:
              self.context_params.swa_full = swa_full
  
@@ -657,7 +693,7 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
          #  KV cache quantization
          if type_k is not None:
              self.context_params.type_k = type_k
-@@ -383,15 +431,22 @@
+@@ -383,15 +463,22 @@ class Llama:
          if not os.path.exists(model_path):
              raise ValueError(f"Model path does not exist: {model_path}")
  
@@ -688,7 +724,7 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
  
          # Override tokenizer
          self.tokenizer_ = tokenizer or LlamaTokenizer(self)
-@@ -622,18 +677,20 @@
+@@ -622,18 +709,20 @@ class Llama:
          self,
          tokens: List[int],
          prev_tokens: Optional[List[int]] = None,
@@ -711,7 +747,7 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
          return self.tokenizer_.detokenize(
              tokens, prev_tokens=prev_tokens, special=special
          )
-@@ -2161,6 +2218,10 @@
+@@ -2161,6 +2250,10 @@ class Llama:
                  llama_cpp.LLAMA_LOAD_MODE_MMAP_MLOCK,
              ),
              kv_overrides=self.kv_overrides,
@@ -722,7 +758,7 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
              # Context Params
              seed=self._seed,
              n_ctx=self.context_params.n_ctx,
-@@ -2187,6 +2248,7 @@
+@@ -2187,6 +2280,7 @@ class Llama:
              ),
              op_offload=self.context_params.op_offload,
              swa_full=self.context_params.swa_full,
@@ -730,7 +766,7 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
              # Sampling Params
              no_perf=self.context_params.no_perf,
              last_n_tokens_size=self.last_n_tokens_size,
-@@ -2207,6 +2269,7 @@
+@@ -2207,6 +2301,7 @@ class Llama:
              # Misc
              spm_infill=self.spm_infill,
              verbose=self.verbose,
@@ -741,7 +777,7 @@ diff --git a/llama_cpp/llama.py b/llama_cpp/llama.py
 diff --git a/llama_cpp/_internals.py b/llama_cpp/_internals.py
 --- a/llama_cpp/_internals.py
 +++ b/llama_cpp/_internals.py
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,7 @@ from __future__ import annotations
  
  import os
  import ctypes
@@ -749,7 +785,7 @@ diff --git a/llama_cpp/_internals.py b/llama_cpp/_internals.py
  import warnings
  
  from typing import (
-@@ -39,11 +40,16 @@
+@@ -39,11 +40,16 @@ class LlamaModel:
          path_model: str,
          params: llama_cpp.llama_model_params,
          verbose: bool = True,
@@ -766,7 +802,7 @@ diff --git a/llama_cpp/_internals.py b/llama_cpp/_internals.py
          # LlamaModel does not use samplers, but close() can run after partial init.
          self.sampler = None
          self.custom_samplers = []
-@@ -52,11 +58,22 @@
+@@ -52,11 +58,22 @@ class LlamaModel:
  
          if not os.path.exists(path_model):
              raise ValueError(f"Model path does not exist: {path_model}")
@@ -792,7 +828,7 @@ diff --git a/llama_cpp/_internals.py b/llama_cpp/_internals.py
  
          if model is None:
              raise ValueError(f"Failed to load model from file: {path_model}")
-@@ -77,7 +94,21 @@
+@@ -77,7 +94,21 @@ class LlamaModel:
  
          self._exit_stack.callback(free_model)
  
@@ -814,7 +850,7 @@ diff --git a/llama_cpp/_internals.py b/llama_cpp/_internals.py
          if self.sampler is not None:
              # NOTE: Must remove custom samplers before free or llama.cpp will try to free them
              for i, _ in reversed(self.custom_samplers):
-@@ -86,7 +117,7 @@
+@@ -86,7 +117,7 @@ class LlamaModel:
          self._exit_stack.close()
  
      def __del__(self):
@@ -823,7 +859,7 @@ diff --git a/llama_cpp/_internals.py b/llama_cpp/_internals.py
  
      def vocab_type(self) -> int:
          return llama_cpp.llama_vocab_type(self.vocab)
-@@ -184,20 +215,26 @@
+@@ -184,20 +215,26 @@ class LlamaModel:
          return list(tokens[:n_tokens])
  
      def token_to_piece(self, token: int, special: bool = False) -> bytes:
@@ -859,3 +895,853 @@ diff --git a/llama_cpp/_internals.py b/llama_cpp/_internals.py
          # NOTE: Llama1 models automatically added a space at the start of the prompt
          # this line removes a leading space if the first token is a beginning of sentence token
          return (
+diff --git a/llama_cpp/_ctypes_extensions.py b/llama_cpp/_ctypes_extensions.py
+--- a/llama_cpp/_ctypes_extensions.py
++++ b/llama_cpp/_ctypes_extensions.py
+@@ -56,7 +56,6 @@ def load_shared_library(lib_base_name: str, base_path: pathlib.Path):
+     # Add the library directory to the DLL search path on Windows (if needed)
+     if sys.platform == "win32":
+         os.add_dll_directory(str(base_path))
+-        os.environ["PATH"] = str(base_path) + os.pathsep + os.environ["PATH"]
+ 
+     if sys.platform == "win32" and sys.version_info >= (3, 8):
+         os.add_dll_directory(str(base_path))
+@@ -66,7 +65,8 @@ def load_shared_library(lib_base_name: str, base_path: pathlib.Path):
+         if "HIP_PATH" in os.environ:
+             os.add_dll_directory(os.path.join(os.environ["HIP_PATH"], "bin"))
+             os.add_dll_directory(os.path.join(os.environ["HIP_PATH"], "lib"))
+-        cdll_args["winmode"] = ctypes.RTLD_GLOBAL
++        # Remi-AI-Services: kein winmode=0 und kein Eintrag im PATH. Beides liess
++        # Windows Abhaengigkeiten auch im Arbeitsordner suchen, vor diesem Ordner.
+ 
+     if sys.platform == "emscripten":
+         cdll_args["mode"] = ctypes.RTLD_GLOBAL
+diff --git a/llama_cpp/mtmd_cpp.py b/llama_cpp/mtmd_cpp.py
+--- a/llama_cpp/mtmd_cpp.py
++++ b/llama_cpp/mtmd_cpp.py
+@@ -97,43 +97,16 @@ MTMD_INPUT_CHUNK_TYPE_IMAGE = 1
+ MTMD_INPUT_CHUNK_TYPE_AUDIO = 2
+ MTMD_INPUT_CHUNK_TYPE_COUNT = 3
+ 
+-MTMD_VIDEO_TEMPLATE_DEFAULT = 0
+-MTMD_VIDEO_TEMPLATE_LFM3 = 1
+-MTMD_VIDEO_TEMPLATE_LFM3_OMNI = 2
+-MTMD_VIDEO_TEMPLATE_QWEN3VL = 3
+-
+ # enum mtmd_gen_audio_type {
+ #     MTMD_GEN_AUDIO_TYPE_NONE,
+ #     MTMD_GEN_AUDIO_TYPE_QWEN3TTS,
+ #     MTMD_GEN_AUDIO_TYPE_POCKETTTS,
+ #     MTMD_GEN_AUDIO_TYPE_SOPRANO,
+-#     MTMD_GEN_AUDIO_TYPE_LFM3A,
+-#     MTMD_GEN_AUDIO_TYPE_CHATTERBOX,
+-#     MTMD_GEN_AUDIO_TYPE_DRAMA3,
+-#     MTMD_GEN_AUDIO_TYPE_ZONOS3,
+-#     MTMD_GEN_AUDIO_TYPE_YUE2,
+-#     MTMD_GEN_AUDIO_TYPE_MINIMAX_MUSIC3,
+-#     MTMD_GEN_AUDIO_TYPE_FISH_S2,
+-#     MTMD_GEN_AUDIO_TYPE_MOSHI,
+-#     MTMD_GEN_AUDIO_TYPE_KOKORO,
+-#     MTMD_GEN_AUDIO_TYPE_TINY_VOCA,
+-#     MTMD_GEN_AUDIO_TYPE_VOXCPM2,
+ # };
+ MTMD_GEN_AUDIO_TYPE_NONE = 0
+ MTMD_GEN_AUDIO_TYPE_QWEN3TTS = 1
+ MTMD_GEN_AUDIO_TYPE_POCKETTTS = 2
+ MTMD_GEN_AUDIO_TYPE_SOPRANO = 3
+-MTMD_GEN_AUDIO_TYPE_LFM3A = 4
+-MTMD_GEN_AUDIO_TYPE_CHATTERBOX = 5
+-MTMD_GEN_AUDIO_TYPE_DRAMA3 = 6
+-MTMD_GEN_AUDIO_TYPE_ZONOS3 = 7
+-MTMD_GEN_AUDIO_TYPE_YUE2 = 8
+-MTMD_GEN_AUDIO_TYPE_MINIMAX_MUSIC3 = 9
+-MTMD_GEN_AUDIO_TYPE_FISH_S2 = 10
+-MTMD_GEN_AUDIO_TYPE_MOSHI = 11
+-MTMD_GEN_AUDIO_TYPE_KOKORO = 12
+-MTMD_GEN_AUDIO_TYPE_TINY_VOCA = 13
+-MTMD_GEN_AUDIO_TYPE_VOXCPM2 = 14
+ 
+ MTMD_GEN_PROCESS_TYPE_GEN_CODE = 0
+ MTMD_GEN_PROCESS_TYPE_GEN_WAV = 1
+@@ -145,11 +118,6 @@ MTMD_GEN_PROCESS_TYPE_GEN_WAV = 1
+ MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM = 0
+ MTMD_HELPER_GEN_AUDIO_OUTTYPE_WAV = 1
+ 
+-MTMD_HELPER_GEN_AUDIO_OUT_AUTO = 0
+-MTMD_HELPER_GEN_AUDIO_OUT_TEXT = 1
+-MTMD_HELPER_GEN_AUDIO_OUT_AUDIO = 2
+-MTMD_HELPER_GEN_AUDIO_OUT_MIXED = 3
+-
+ mtmd_progress_callback = CFUNCTYPE(c_bool, c_float, c_void_p)
+ 
+ 
+@@ -243,45 +211,12 @@ class mtmd_decoder_pos(Structure):
+     ]
+ 
+ 
+-# struct mtmd_video_config {
+-#     enum mtmd_video_template tmpl;
+-#     float fps;
+-#     int32_t n_frames;
+-#     int32_t frame_width;
+-#     int32_t frame_height;
+-# };
+-class mtmd_video_config(Structure):
+-    if TYPE_CHECKING:
+-        tmpl: int
+-        fps: float
+-        n_frames: int
+-        frame_width: int
+-        frame_height: int
+-
+-    _fields_ = [
+-        ("tmpl", c_int),
+-        ("fps", c_float),
+-        ("n_frames", c_int32),
+-        ("frame_width", c_int32),
+-        ("frame_height", c_int32),
+-    ]
+-
+-
+-# struct mtmd_audio_stream_params {
+-#     int32_t step_ms;
+-#     const llama_token * prompt;
+-#     size_t n_prompt;
+-# };
+ class mtmd_audio_stream_params(Structure):
+     if TYPE_CHECKING:
+         step_ms: int
+-        prompt: Optional["_Pointer[llama_cpp.llama_token]"]
+-        n_prompt: int
+ 
+     _fields_ = [
+         ("step_ms", c_int32),
+-        ("prompt", llama_cpp.llama_token_p),
+-        ("n_prompt", c_size_t),
+     ]
+ 
+ 
+@@ -305,70 +240,19 @@ class mtmd_caps(Structure):
+     ]
+ 
+ 
+-# struct mtmd_gen_audio_info {
+-#     enum mtmd_gen_audio_type type;
+-#     int32_t sample_rate; // in Hz, for example 24000 for qwen3tts
+-#     int32_t n_channels;  // 1 = mono, 2 = stereo (mtmd_gen_out::audio is interleaved)
+-#     const char * model_variant; // name of the weight variant, can be None if not applicable
+-#     int32_t n_voices; // predefined voices, see mtmd_gen_audio_voice_name()
+-# };
+ class mtmd_gen_audio_info(Structure):
+     if TYPE_CHECKING:
+         type: int
+         sample_rate: int
+-        n_channels: int
+         model_variant: Optional[bytes]
+-        n_voices: int
+ 
+     _fields_ = [
+         ("type", c_int),
+         ("sample_rate", c_int32),
+-        ("n_channels", c_int32),
+         ("model_variant", c_char_p),
+-        ("n_voices", c_int32),
+     ]
+ 
+ 
+-# struct mtmd_gen_inp {
+-#     enum mtmd_gen_process_type type;
+-#
+-#     // for MTMD_GEN_PROCESS_TYPE_GEN_CODE
+-#     int32_t code0;  // the sampled codebook 0 entry from backbone
+-#     float * embd;   // the hidden state from backbone, must have n_text_embd elements
+-#     int32_t top_k;
+-#     float   top_p;
+-#     float   temp; // sampling temperature, or noise scale for flow-matching decoders (0 = no noise)
+-#     float   penalty_repeat; // repetition penalty of the sampled codes, <= 1 is off
+-#     int32_t penalty_last_n; // frames the repetition penalty looks back on
+-#
+-#     // for MTMD_GEN_PROCESS_TYPE_GEN_WAV
+-#     // pass either codes (discrete) or feats (continuous), depending on the pipeline
+-#     // lfm3a GEN_CODE also takes codes: the codes revealed so far, -1 for a masked codebook
+-#     // moshi GEN_CODE: code0 is the sampled text token; with codes (all of the frame), only their backbone embedding is built
+-#     // zonos3 GEN_WAV: -1 for a residual code not known yet, the frame is decoded without it
+-#     // kokoro GEN_WAV takes both: codes are the phoneme tokens, feats is the voice row (256 values) then the backbone state of each token
+-#     int32_t * codes;
+-#     size_t    n_codes;
+-#     const float * feats;
+-#     size_t        n_feats;
+-#     float speed; // kokoro: speaking speed, > 0 (default: 1.0)
+-#
+-#     // voxcpm2 GEN_CODE: embd is the hidden state of a backbone row and feats its input row (n_text_embd elements, null for a text row)
+-#     //                   code0 >= 0 makes the next frame; code0 < 0 for prompt rows, the residual LM only reads them,
+-#     //                   n_codes of them (1 if 0) in embd and feats, all text rows or all audio rows
+-#     // yue2 GEN_CODE: n_codes is the frame count, codes is not read (the backbone state holds them)
+-#     // backbone_state: llama_state_seq_get_data() of the backbone_n_past positions (prompt, codes, end token)
+-#     const uint8_t * backbone_state;
+-#     size_t          backbone_state_size;
+-#     int32_t         backbone_n_past;
+-#
+-#     // flow matching: steps of the ODE solver, <= 0 = model default (yue2 GEN_CODE: 32, minimax_music3 GEN_WAV: 30, voxcpm2 GEN_CODE: 10)
+-#     int32_t n_steps;
+-#
+-#     // minimax_music3 GEN_CODE: feats holds the backbone hidden rows, cond then uncond with guidance
+-#     // classifier-free guidance scale, <= 0 = model default (minimax_music3 residual codes: 1.5, voxcpm2 GEN_CODE: 2.0)
+-#     float cfg_scale;
+-# };
+ class mtmd_gen_inp(Structure):
+     if TYPE_CHECKING:
+         type: int
+@@ -377,18 +261,10 @@ class mtmd_gen_inp(Structure):
+         top_k: int
+         top_p: float
+         temp: float
+-        penalty_repeat: float
+-        penalty_last_n: int
+         codes: Optional["_Pointer[c_int32]"]
+         n_codes: int
+         feats: Optional["_Pointer[c_float]"]
+         n_feats: int
+-        speed: float
+-        backbone_state: Optional["_Pointer[c_uint8]"]
+-        backbone_state_size: int
+-        backbone_n_past: int
+-        n_steps: int
+-        cfg_scale: float
+ 
+     _fields_ = [
+         ("type", c_int),
+@@ -397,18 +273,10 @@ class mtmd_gen_inp(Structure):
+         ("top_k", c_int32),
+         ("top_p", c_float),
+         ("temp", c_float),
+-        ("penalty_repeat", c_float),
+-        ("penalty_last_n", c_int32),
+         ("codes", POINTER(c_int32)),
+         ("n_codes", c_size_t),
+         ("feats", POINTER(c_float)),
+         ("n_feats", c_size_t),
+-        ("speed", c_float),
+-        ("backbone_state", POINTER(c_uint8)),
+-        ("backbone_state_size", c_size_t),
+-        ("backbone_n_past", c_int32),
+-        ("n_steps", c_int32),
+-        ("cfg_scale", c_float),
+     ]
+ 
+ 
+@@ -538,73 +406,6 @@ class mtmd_helper_video_info(Structure):
+     ]
+ 
+ 
+-# struct mtmd_helper_video_stream_info {
+-#     uint32_t width;    // as displayed (rotation and pixel aspect ratio applied)
+-#     uint32_t height;
+-#     float    fps;
+-#     int32_t  n_frames; // -1 if unknown
+-#     float    duration; // in seconds, -1 if unknown
+-# };
+-class mtmd_helper_video_stream_info(Structure):
+-    """Source video metadata, with rotation and pixel aspect ratio applied."""
+-
+-    _fields_ = [
+-        ("width", c_uint32),
+-        ("height", c_uint32),
+-        ("fps", c_float),
+-        ("n_frames", c_int32),
+-        ("duration", c_float),
+-    ]
+-
+-
+-# Video decoder: the built-in one runs ffmpeg/ffprobe (MTMD_VIDEO), an application can provide its own.
+-# Call order: open, start, read_audio, read_frame..., close
+-mtmd_helper_video_open_callback = CFUNCTYPE(
+-    c_void_p,
+-    c_void_p,
+-    c_char_p,
+-    POINTER(c_uint8),
+-    c_size_t,
+-    POINTER(mtmd_helper_video_stream_info),
+-)
+-mtmd_helper_video_start_callback = CFUNCTYPE(
+-    c_bool,
+-    c_void_p,
+-    c_uint32,
+-    c_uint32,
+-    c_float,
+-    POINTER(c_bool),
+-)
+-mtmd_helper_video_read_frame_callback = CFUNCTYPE(
+-    c_bool,
+-    c_void_p,
+-    POINTER(c_uint8),
+-    c_uint32,
+-    c_uint32,
+-)
+-# ctypes callbacks cannot return a typed pointer; return the sample buffer's address.
+-mtmd_helper_video_read_audio_callback = CFUNCTYPE(
+-    c_void_p,
+-    c_void_p,
+-    c_int,
+-    POINTER(c_size_t),
+-)
+-mtmd_helper_video_close_callback = CFUNCTYPE(None, c_void_p)
+-
+-
+-class mtmd_helper_video_decoder(Structure):
+-    """Keep the callbacks and their buffers alive while the decoder is in use."""
+-
+-    _fields_ = [
+-        ("open", mtmd_helper_video_open_callback),
+-        ("start", mtmd_helper_video_start_callback),
+-        ("read_frame", mtmd_helper_video_read_frame_callback),
+-        ("read_audio", mtmd_helper_video_read_audio_callback),
+-        ("close", mtmd_helper_video_close_callback),
+-        ("user_data", c_void_p),
+-    ]
+-
+-
+ class mtmd_helper_video_init_params(Structure):
+     """Parameters for initializing an MTMD helper video stream."""
+ 
+@@ -612,15 +413,11 @@ class mtmd_helper_video_init_params(Structure):
+         fps_target: float
+         ffmpeg_bin_dir: Optional[bytes]
+         timestamp_interval_ms: int
+-        no_soundtrack: bool
+-        decoder: "_Pointer[mtmd_helper_video_decoder]"
+ 
+     _fields_ = [
+         ("fps_target", c_float),
+         ("ffmpeg_bin_dir", c_char_p),
+         ("timestamp_interval_ms", c_int64),
+-        ("no_soundtrack", c_bool),
+-        ("decoder", POINTER(mtmd_helper_video_decoder)),
+     ]
+ 
+ 
+@@ -635,100 +432,17 @@ class mtmd_helper_init_opt(Structure):
+     _fields_ = [("video_params", mtmd_helper_video_init_params)]
+ 
+ 
+-# enum mtmd_helper_media_type {
+-#     MTMD_HELPER_MEDIA_TYPE_UNKNOWN,
+-#     MTMD_HELPER_MEDIA_TYPE_IMAGE,
+-#     MTMD_HELPER_MEDIA_TYPE_AUDIO,
+-#     MTMD_HELPER_MEDIA_TYPE_VIDEO,
+-# };
+-MTMD_HELPER_MEDIA_TYPE_UNKNOWN = 0
+-MTMD_HELPER_MEDIA_TYPE_IMAGE = 1
+-MTMD_HELPER_MEDIA_TYPE_AUDIO = 2
+-MTMD_HELPER_MEDIA_TYPE_VIDEO = 3
+-
+-
+-# struct mtmd_helper_media_meta {
+-#     enum mtmd_helper_media_type type;
+-#     uint32_t width;       // image, video (frame size)
+-#     uint32_t height;
+-#     int32_t  sample_rate; // audio, at the source rate
+-#     float    duration;    // audio, video: in seconds, -1 if unknown
+-#     int32_t  n_frames;    // video: -1 if unknown
+-# };
+-# typedef struct mtmd_helper_media_meta mtmd_helper_media_meta;
+-class mtmd_helper_media_meta(Structure):
+-    if TYPE_CHECKING:
+-        type: int
+-        width: int
+-        height: int
+-        sample_rate: int
+-        duration: float
+-        n_frames: int
+-
+-    _fields_ = [
+-        ("type", c_int),
+-        ("width", c_uint32),
+-        ("height", c_uint32),
+-        ("sample_rate", c_int32),
+-        ("duration", c_float),
+-        ("n_frames", c_int32),
+-    ]
+-
+-
+-# struct mtmd_helper_gen_audio_inp {
+-#     bool stream; // if true, output() must be called after each step_gen()
+-#     llama_seq_id seq_id;
+-#
+-#     // the text to speak; for a model with a "tts" chat template (e.g. LFM3-Audio), the prompt rendered from it
+-#     const char * prompt;
+-#     size_t       prompt_len;
+-#
+-#     // > 0: continue a sequence of n_past positions with raw text (LFM3-Audio only)
+-#     int32_t n_past;
+-#     enum mtmd_helper_gen_audio_out_mode out_mode; // n_past > 0 only (default: auto)
+-#
+-#     mtmd_bitmap * speaker_ref; // optional, can be NULL: audio to clone, or a voice bitmap
+-#     const char * speaker_ref_text; // optional, can be NULL: transcript of speaker_ref, for models that use it to clone the voice (e.g. Fish S2, Qwen3-TTS)
+-#     const char * lang; // optional, can be NULL
+-#
+-#     int32_t  top_k;
+-#     float    top_p;
+-#     float    temp; // audio frame temperature if the model supports it, < 0 = model default, 0 = greedy
+-#     uint32_t seed; // UINT32_MAX for random (default: random)
+-#
+-#     // delivery (only for models that support it); other models reject non-default values
+-#     float speed;    // speaking speed relative to a typical pace, > 0 (default: 1.0 = the model's own pace)
+-#     float loudness; // target loudness in LUFS, < 0 (default: 0.0 = the model's own loudness)
+-#
+-#     // classifier-free guidance scale of the audio codes, > 0, 1.0 = no guidance (only for models that support it)
+-#     // default: 0.0 = the model's own; other models reject non-default values
+-#     float cfg_scale;
+-#
+-#     // steps of the flow-matching ODE solver, fewer is faster with less accurate audio (only for models that support it)
+-#     // default: 0 = the model's own; other models reject non-default values
+-#     int32_t flow_steps;
+-#
+-#     enum mtmd_helper_gen_audio_outtype out_type;
+-# };
+ class mtmd_helper_gen_audio_inp(Structure):
+     if TYPE_CHECKING:
+         stream: bool
+         seq_id: int
+         prompt: Optional[bytes]
+         prompt_len: int
+-        n_past: int
+-        out_mode: int
+         speaker_ref: Optional[mtmd_bitmap_p]
+-        speaker_ref_text: Optional[bytes]
+         lang: Optional[bytes]
+         top_k: int
+         top_p: float
+-        temp: float
+         seed: int
+-        speed: float
+-        loudness: float
+-        cfg_scale: float
+-        flow_steps: int
+         out_type: int
+ 
+     _fields_ = [
+@@ -736,68 +450,15 @@ class mtmd_helper_gen_audio_inp(Structure):
+         ("seq_id", llama_cpp.llama_seq_id),
+         ("prompt", c_char_p),
+         ("prompt_len", c_size_t),
+-        ("n_past", c_int32),
+-        ("out_mode", c_int),
+         ("speaker_ref", mtmd_bitmap_p_ctypes),
+-        ("speaker_ref_text", c_char_p),
+         ("lang", c_char_p),
+         ("top_k", c_int32),
+         ("top_p", c_float),
+-        ("temp", c_float),
+         ("seed", c_uint32),
+-        ("speed", c_float),
+-        ("loudness", c_float),
+-        ("cfg_scale", c_float),
+-        ("flow_steps", c_int32),
+         ("out_type", c_int),
+     ]
+ 
+ 
+-# struct mtmd_helper_cap {
+-#     bool chat; // false for tts-only models (no chat template) and realtime transcription models (token delay)
+-#
+-#     // input capabilities
+-#     bool vision;
+-#     bool audio;
+-#     bool video; // built-in decoder only (MTMD_VIDEO), a custom decoder is not counted
+-#
+-#     // realtime capabilities
+-#     bool audio_stream; // realtime transcription, see mtmd_audio_stream_init()
+-#     bool audio_duplex; // full duplex (e.g. Hibiki): the model speaks while it listens, see the moshi pipeline of mtmd_helper_gen_audio
+-#
+-#     // output capabilities
+-#     bool text_gen; // false for an audio-only model (tts-only, no chat template)
+-#     bool audio_gen;
+-#     bool audio_gen_spk_ref; // accepts a speaker reference audio for voice cloning
+-# };
+-# typedef struct mtmd_helper_cap mtmd_helper_cap;
+-class mtmd_helper_cap(Structure):
+-    """Capabilities exposed by an MTMD model and its projector."""
+-
+-    if TYPE_CHECKING:
+-        chat: bool
+-        vision: bool
+-        audio: bool
+-        video: bool
+-        audio_stream: bool
+-        audio_duplex: bool
+-        text_gen: bool
+-        audio_gen: bool
+-        audio_gen_spk_ref: bool
+-
+-    _fields_ = [
+-        ("chat", c_bool),
+-        ("vision", c_bool),
+-        ("audio", c_bool),
+-        ("video", c_bool),
+-        ("audio_stream", c_bool),
+-        ("audio_duplex", c_bool),
+-        ("text_gen", c_bool),
+-        ("audio_gen", c_bool),
+-        ("audio_gen_spk_ref", c_bool),
+-    ]
+-
+-
+ ################################################
+ # mtmd.h functions
+ ################################################
+@@ -973,13 +634,6 @@ def mtmd_audio_stream_get_output_embd(
+     ...
+ 
+ 
+-# MTMD_API bool mtmd_audio_stream_is_seq_start(const mtmd_audio_stream * stream);
+-@ctypes_function("mtmd_audio_stream_is_seq_start", [mtmd_audio_stream_p_ctypes], c_bool)
+-def mtmd_audio_stream_is_seq_start(stream: mtmd_audio_stream_p, /) -> bool:
+-    """Check whether the last stream step starts a new sequence."""
+-    ...
+-
+-
+ # MTMD_API int64_t mtmd_audio_stream_get_n_rows(const mtmd_audio_stream * stream);
+ @ctypes_function("mtmd_audio_stream_get_n_rows", [mtmd_audio_stream_p_ctypes], c_int64)
+ def mtmd_audio_stream_get_n_rows(stream: mtmd_audio_stream_p, /) -> int:
+@@ -996,26 +650,6 @@ def mtmd_audio_stream_get_n_rows_flushed(stream: mtmd_audio_stream_p, /) -> int:
+     ...
+ 
+ 
+-# MTMD_API struct mtmd_video_config mtmd_get_video_config(
+-#     const mtmd_context * ctx, int32_t src_width, int32_t src_height,
+-#     int32_t src_n_frames, float src_fps);
+-@ctypes_function(
+-    "mtmd_get_video_config",
+-    [mtmd_context_p_ctypes, c_int32, c_int32, c_int32, c_float],
+-    mtmd_video_config,
+-)
+-def mtmd_get_video_config(
+-    ctx: mtmd_context_p,
+-    src_width: int,
+-    src_height: int,
+-    src_n_frames: int,
+-    src_fps: float,
+-    /,
+-) -> mtmd_video_config:
+-    """Get recommended video sampling and frame dimensions for the current model."""
+-    ...
+-
+-
+ # MTMD_API const char * mtmd_get_marker(const mtmd_context * ctx);
+ @ctypes_function("mtmd_get_marker", [mtmd_context_p_ctypes], c_char_p)
+ def mtmd_get_marker(ctx: mtmd_context_p, /) -> Optional[bytes]:
+@@ -1100,13 +734,6 @@ def mtmd_bitmap_is_audio(bitmap: mtmd_bitmap_p, /) -> bool:
+     ...
+ 
+ 
+-# MTMD_API bool mtmd_bitmap_is_voice(const mtmd_bitmap * bitmap);
+-@ctypes_function("mtmd_bitmap_is_voice", [mtmd_bitmap_p_ctypes], c_bool)
+-def mtmd_bitmap_is_voice(bitmap: mtmd_bitmap_p, /) -> bool:
+-    """Check whether the bitmap contains a predefined voice representation."""
+-    ...
+-
+-
+ # MTMD_API const char * mtmd_bitmap_get_id(const mtmd_bitmap * bitmap);
+ @ctypes_function("mtmd_bitmap_get_id", [mtmd_bitmap_p_ctypes], c_char_p)
+ def mtmd_bitmap_get_id(bitmap: mtmd_bitmap_p, /) -> Optional[bytes]:
+@@ -1129,21 +756,6 @@ def mtmd_bitmap_set_mergeable(bitmap: mtmd_bitmap_p, mergeable: bool, /):
+     ...
+ 
+ 
+-# MTMD_API void mtmd_bitmap_set_is_video(mtmd_bitmap * bitmap, bool is_video);
+-@ctypes_function("mtmd_bitmap_set_is_video", [mtmd_bitmap_p_ctypes, c_bool], None)
+-def mtmd_bitmap_set_is_video(bitmap: mtmd_bitmap_p, is_video: bool, /):
+-    """Mark a bitmap or lazy bitmap as part of a video input."""
+-    ...
+-
+-
+-# // transcript of an audio bitmap is optional, some TTS models use it to clone the speaker voice more closely (--tts-speaker-text)
+-# MTMD_API void mtmd_bitmap_set_transcript(mtmd_bitmap * bitmap, const char * transcript);
+-@ctypes_function("mtmd_bitmap_set_transcript", [mtmd_bitmap_p_ctypes, c_char_p], None)
+-def mtmd_bitmap_set_transcript(
+-    bitmap: mtmd_bitmap_p, transcript: Optional[bytes], /
+-) -> None: ...
+-
+-
+ # MTMD_API mtmd_bitmap * mtmd_bitmap_init_lazy(const mtmd_context * ctx,
+ #                                              const char * id,
+ #                                              void * user_data,
+@@ -1524,74 +1136,6 @@ def mtmd_gen_audio_get_info(ctx: mtmd_context_p, /) -> mtmd_gen_audio_info:
+     ...
+ 
+ 
+-# MTMD_API size_t mtmd_gen_audio_read_tensor(
+-#     mtmd_context * ctx, const char * name, float * out, size_t n_max);
+-@ctypes_function(
+-    "mtmd_gen_audio_read_tensor",
+-    [mtmd_context_p_ctypes, c_char_p, POINTER(c_float), c_size_t],
+-    c_size_t,
+-)
+-def mtmd_gen_audio_read_tensor(
+-    ctx: mtmd_context_p,
+-    name: bytes,
+-    out: Optional[CtypesArray[c_float]],
+-    n_max: Union[c_size_t, int],
+-    /,
+-) -> int:
+-    """Read a named audio-generation tensor as F32 and return its element count."""
+-    ...
+-
+-
+-# // name of the idx-th predefined voice, None when idx is out of range; idx 0 is the default voice
+-# MTMD_API const char * mtmd_gen_audio_voice_name(const mtmd_context * ctx, int32_t idx);
+-@ctypes_function(
+-    "mtmd_gen_audio_voice_name",
+-    [mtmd_context_p_ctypes, c_int32],
+-    c_char_p,
+-)
+-def mtmd_gen_audio_voice_name(
+-    ctx: mtmd_context_p,
+-    idx: int,
+-    /,
+-) -> Optional[bytes]:
+-    """Get the name of a predefined voice by index."""
+-    ...
+-
+-
+-# // pronunciation of a word by the letter-to-sound model of the mmproj, for the tts_g2p() of the "tts" chat template
+-# // (see common_chat_get_tts_prompt()); the phonemes are separated by spaces, in the notation of the model (tiny-voca: CMUdict)
+-# // returns the length written to buf (NUL terminated), 0 if the model has no letter-to-sound model or no pronunciation,
+-# // -1 if buf is too small; does not run a graph, can be called from any thread
+-# MTMD_API int32_t mtmd_gen_audio_g2p(const mtmd_context * ctx, const char * word, char * buf, size_t buf_size);
+-@ctypes_function(
+-    "mtmd_gen_audio_g2p",
+-    [mtmd_context_p_ctypes, c_char_p, POINTER(c_char), c_size_t],
+-    c_int32,
+-)
+-def mtmd_gen_audio_g2p(
+-    ctx: mtmd_context_p,
+-    word: bytes,
+-    buf: "_Pointer[c_char]",
+-    buf_size: int,
+-    /,
+-) -> int: ...
+-
+-
+-# MTMD_API mtmd_bitmap * mtmd_gen_audio_get_voice(const mtmd_context * ctx, const char * name);
+-@ctypes_function(
+-    "mtmd_gen_audio_get_voice",
+-    [mtmd_context_p_ctypes, c_char_p],
+-    mtmd_bitmap_p_ctypes,
+-)
+-def mtmd_gen_audio_get_voice(
+-    ctx: mtmd_context_p,
+-    name: bytes,
+-    /,
+-) -> Optional[mtmd_bitmap_p]:
+-    """Create an owned voice bitmap for a predefined voice name."""
+-    ...
+-
+-
+ # MTMD_API struct mtmd_gen_state_params mtmd_gen_state_params_default(void);
+ @ctypes_function("mtmd_gen_state_params_default", [], mtmd_gen_state_params)
+ def mtmd_gen_state_params_default() -> mtmd_gen_state_params:
+@@ -1628,34 +1172,6 @@ def mtmd_gen_state_reset(state: mtmd_gen_state_p, /):
+     ...
+ 
+ 
+-# MTMD_API int32_t mtmd_gen_state_set_ref(mtmd_context * ctx, mtmd_gen_state * state);
+-@ctypes_function(
+-    "mtmd_gen_state_set_ref",
+-    [mtmd_context_p_ctypes, mtmd_gen_state_p_ctypes],
+-    c_int32,
+-)
+-def mtmd_gen_state_set_ref(
+-    ctx: mtmd_context_p,
+-    state: mtmd_gen_state_p,
+-    /,
+-) -> int:
+-    """Copy the most recently encoded speaker reference into generation state."""
+-    ...
+-
+-
+-# // codes of the reference held by the state (frame-major, e.g. drama3: 10 per frame), NULL if it has none
+-# // valid until the next mtmd_gen_state_set_ref() / mtmd_gen_state_free() on this state
+-# MTMD_API const int32_t * mtmd_gen_state_get_ref_codes(const mtmd_gen_state * state, size_t * n_codes);
+-@ctypes_function(
+-    "mtmd_gen_state_get_ref_codes",
+-    [mtmd_gen_state_p_ctypes, POINTER(c_size_t)],
+-    POINTER(c_int32),
+-)
+-def mtmd_gen_state_get_ref_codes(
+-    state: mtmd_gen_state_p, n_codes: "_Pointer[c_size_t]", /
+-) -> Optional["_Pointer[c_int32]"]: ...
+-
+-
+ # // defaults tuned for the loaded pipeline, callers override only what they care about
+ # MTMD_API struct mtmd_gen_inp mtmd_gen_inp_default(const mtmd_context * ctx);
+ @ctypes_function(
+@@ -1942,71 +1458,6 @@ def mtmd_helper_decode_image_chunk(
+     ...
+ 
+ 
+-# // metadata of a media file in a buffer, the same formats as mtmd_helper_bitmap_init_from_buf()
+-# // only the headers are read (ffprobe or opt.video_params.decoder for video), nothing is decoded
+-# // returns 0 on success, 1 if the format is not recognized
+-# // this function is thread-safe
+-# MTMD_API int32_t mtmd_helper_get_media_meta(
+-#                     const unsigned char * buf, size_t len,
+-#                     struct mtmd_helper_init_opt opt,
+-#                     struct mtmd_helper_media_meta * out);
+-@ctypes_function(
+-    "mtmd_helper_get_media_meta",
+-    [POINTER(c_uint8), c_size_t, mtmd_helper_init_opt, POINTER(mtmd_helper_media_meta)],
+-    c_int32,
+-)
+-def mtmd_helper_get_media_meta(
+-    buf: "_Pointer[c_uint8]",
+-    length: int,
+-    opt: mtmd_helper_init_opt,
+-    out: "_Pointer[mtmd_helper_media_meta]",
+-    /,
+-) -> int: ...
+-
+-
+-# streaming resampler for raw mono F32 PCM (e.g. realtime input), to match mtmd_get_audio_sample_rate()
+-# it keeps state between calls, use one per stream
+-mtmd_helper_resampler_p = NewType("mtmd_helper_resampler_p", int)
+-mtmd_helper_resampler_p_ctypes = c_void_p
+-
+-
+-# returns NULL on failure
+-# MTMD_API mtmd_helper_resampler * mtmd_helper_resampler_init(int32_t rate_in, int32_t rate_out);
+-@ctypes_function(
+-    "mtmd_helper_resampler_init", [c_int32, c_int32], mtmd_helper_resampler_p_ctypes
+-)
+-def mtmd_helper_resampler_init(
+-    rate_in: int, rate_out: int, /
+-) -> Optional[mtmd_helper_resampler_p]: ...
+-
+-
+-# MTMD_API void mtmd_helper_resampler_free(mtmd_helper_resampler * ctx);
+-@ctypes_function("mtmd_helper_resampler_free", [mtmd_helper_resampler_p_ctypes], None)
+-def mtmd_helper_resampler_free(ctx: mtmd_helper_resampler_p, /) -> None: ...
+-
+-
+-# *out is valid until the next call
+-# returns the number of output samples (can be 0), < 0 on error
+-# MTMD_API int64_t mtmd_helper_resampler_process(mtmd_helper_resampler * ctx, const float * in, size_t n_in, const float ** out);
+-@ctypes_function(
+-    "mtmd_helper_resampler_process",
+-    [
+-        mtmd_helper_resampler_p_ctypes,
+-        POINTER(c_float),
+-        c_size_t,
+-        POINTER(POINTER(c_float)),
+-    ],
+-    c_int64,
+-)
+-def mtmd_helper_resampler_process(
+-    ctx: mtmd_helper_resampler_p,
+-    samples: "_Pointer[c_float]",
+-    n_in: int,
+-    out: "_Pointer[_Pointer[c_float]]",
+-    /,
+-) -> int: ...
+-
+-
+ # MTMD_API struct mtmd_helper_video_init_params mtmd_helper_video_init_params_default(void);
+ @ctypes_function(
+     "mtmd_helper_video_init_params_default", [], mtmd_helper_video_init_params
+@@ -2111,22 +1562,6 @@ def mtmd_helper_model_can_chat(
+     ...
+ 
+ 
+-# MTMD_API struct mtmd_helper_cap mtmd_helper_get_capabilities(
+-#     const struct llama_model * model, const struct mtmd_context * mctx);
+-@ctypes_function(
+-    "mtmd_helper_get_capabilities",
+-    [llama_cpp.llama_model_p_ctypes, mtmd_context_p_ctypes],
+-    mtmd_helper_cap,
+-)
+-def mtmd_helper_get_capabilities(
+-    model: llama_cpp.llama_model_p,
+-    mctx: Optional[mtmd_context_p],
+-    /,
+-) -> mtmd_helper_cap:
+-    """Get model and projector capabilities."""
+-    ...
+-
+-
+ # MTMD_API struct mtmd_helper_gen_audio_inp mtmd_helper_gen_audio_inp_default(void);
+ @ctypes_function(
+     "mtmd_helper_gen_audio_inp_default",
+@@ -2174,14 +1609,6 @@ def mtmd_helper_gen_audio_free(ctx: mtmd_helper_gen_audio_p, /): ...
+ def mtmd_helper_gen_audio_reset(ctx: mtmd_helper_gen_audio_p, /): ...
+ 
+ 
+-# // frame limit for a caller that has none of its own (e.g. no -n); 0 = step_gen() stops by itself
+-# MTMD_API int32_t mtmd_helper_gen_audio_max_frames(const mtmd_helper_gen_audio * ctx);
+-@ctypes_function(
+-    "mtmd_helper_gen_audio_max_frames", [mtmd_helper_gen_audio_p_ctypes], c_int32
+-)
+-def mtmd_helper_gen_audio_max_frames(ctx: mtmd_helper_gen_audio_p, /) -> int: ...
+-
+-
+ # // returns 0 on success, 2 if the input is invalid for the model (e.g. unsupported speed or loudness), 1 on other errors
+ # MTMD_API int32_t mtmd_helper_gen_audio_set_input(
+ #                         mtmd_helper_gen_audio * ctx,
+@@ -2252,57 +1679,6 @@ def mtmd_helper_gen_audio_step_gen(
+     ...
+ 
+ 
+-# MTMD_API bool mtmd_helper_gen_audio_next_is_text(mtmd_helper_gen_audio * ctx);
+-@ctypes_function(
+-    "mtmd_helper_gen_audio_next_is_text",
+-    [mtmd_helper_gen_audio_p_ctypes],
+-    c_bool,
+-)
+-def mtmd_helper_gen_audio_next_is_text(ctx: mtmd_helper_gen_audio_p, /) -> bool:
+-    """Check whether the next audio generation step expects a sampled text token."""
+-    ...
+-
+-
+-# MTMD_API const llama_logit_bias * mtmd_helper_gen_audio_get_logit_bias(
+-#     mtmd_helper_gen_audio * ctx, size_t * n_bias);
+-@ctypes_function(
+-    "mtmd_helper_gen_audio_get_logit_bias",
+-    [mtmd_helper_gen_audio_p_ctypes, POINTER(c_size_t)],
+-    llama_cpp.llama_logit_bias_p,
+-)
+-def mtmd_helper_gen_audio_get_logit_bias(
+-    ctx: mtmd_helper_gen_audio_p,
+-    n_bias: "_Pointer[c_size_t]",
+-    /,
+-) -> Optional[CtypesArray[llama_cpp.llama_logit_bias]]:
+-    """Get the logit bias for tokens sampled by the audio generation helper."""
+-    ...
+-
+-
+-# MTMD_API int32_t mtmd_helper_audio_stream_get_logit_bias(
+-#     const mtmd_context * mctx, const struct llama_model * model,
+-#     llama_logit_bias * out, int32_t n_max);
+-@ctypes_function(
+-    "mtmd_helper_audio_stream_get_logit_bias",
+-    [
+-        mtmd_context_p_ctypes,
+-        llama_cpp.llama_model_p_ctypes,
+-        POINTER(llama_cpp.llama_logit_bias),
+-        c_int32,
+-    ],
+-    c_int32,
+-)
+-def mtmd_helper_audio_stream_get_logit_bias(
+-    mctx: mtmd_context_p,
+-    model: llama_cpp.llama_model_p,
+-    out: Optional[CtypesArray[llama_cpp.llama_logit_bias]],
+-    n_max: int,
+-    /,
+-) -> int:
+-    """Get token biases for text sampled while transcribing an audio stream."""
+-    ...
+-
+-
+ # // out_data valid until next get_output() or reset() call
+ # // out_n_samples (optional, can be NULL) receives the number of generated PCM samples per channel (see mtmd_gen_audio_info::n_channels)
+ # MTMD_API int32_t mtmd_helper_gen_audio_get_output(

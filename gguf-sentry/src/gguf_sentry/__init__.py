@@ -23,7 +23,7 @@ Gefahr besteht erst beim Ausfuehren eines Modells. Diese Pruefung liest
 Bytes; sie laedt nichts, rendert keine Vorlage und fuehrt nichts aus.
 Vorlage war gguf-check (NOTICE.md) -- nachgebaut, nicht eingebunden.
 """
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 from . import gguf, rechner
 from .api import (BLOCK, WARN, BlockedModel, Finding, Result, UnsupportedFormat,
