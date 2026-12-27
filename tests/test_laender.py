@@ -101,5 +101,68 @@ class TestBauen(unittest.TestCase):
             self.assertEqual(f.read(), V4 + V6)
 
 
+class TestAenderung(unittest.TestCase):
+    """Zieht zwischen zwei Staenden auffaellig viel um, bleibt der alte."""
+
+    def setUp(self):
+        p = mock.patch.object(pruefen, "MINDEST", 1)
+        p.start()
+        self.addCleanup(p.stop)
+        self.o = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.o, True)
+
+    def _bauen(self, v4, v6=V6, **kw):
+        return pruefen.bauen(v4, v6, _sha(v4, "a"), _sha(v6, "b"), self.o, "2026-12-28", **kw)
+
+    def test_anteil_nach_adressen(self):
+        alt = b"10.0.0.0,10.0.0.99,DE\n2001:db8::,2001:db8::3,DE\n"
+        for v4, anteil, wohin in (
+                (b"10.0.0.0,10.0.0.99,DE\n", 0.0, {}),
+                (b"10.0.0.0,10.0.0.49,DE\n10.0.0.50,10.0.0.99,DE\n", 0.0, {}),   # nur geteilt
+                (b"10.0.0.0,10.0.0.89,DE\n10.0.0.90,10.0.0.99,AT\n", 0.1, {("DE", "AT"): 10}),
+                (b"10.0.0.0,10.0.0.79,DE\n", 0.2, {("DE", "-"): 20}),               # weggefallen
+                (b"10.0.0.0,10.0.0.99,DE\n11.0.0.0,11.0.9.255,CN\n", 0.0, {})):   # nur neue
+            with self.subTest(v4=v4):
+                a = pruefen.aenderung(alt, v4 + b"2001:db8::,2001:db8::3,DE\n")
+                self.assertAlmostEqual(a[4][0], anteil)
+                self.assertEqual(a[4][1], wohin)
+                self.assertEqual(a[6], (0.0, {}))
+
+    def test_ipv6_zaehlt_fuer_sich(self):
+        # Zusammengezaehlt ginge IPv4 in den vielen IPv6-Adressen unter.
+        a = pruefen.aenderung(V4 + V6, V4.replace(b",CN", b",US") + V6)
+        self.assertAlmostEqual(a[4][0], 0.6)
+        self.assertEqual(a[6][0], 0.0)
+
+    def test_grosse_aenderung_schreibt_nichts(self):
+        with self.assertRaisesRegex(ValueError, r"IPv4.*60\.0.*CN.*US"):
+            self._bauen(V4.replace(b",CN", b",US"), alt=V4 + V6)
+        with self.assertRaisesRegex(ValueError, "IPv6"):
+            self._bauen(V4, V6.replace(b",JP", b",US"), alt=V4 + V6)
+        self.assertEqual(os.listdir(self.o), [])
+
+    def test_von_hand_freigegeben_und_kleine_aenderung(self):
+        self._bauen(V4.replace(b",CN", b",US"), alt=V4 + V6, gross_erlaubt=True)
+        self.assertIn("laender.json", os.listdir(self.o))
+        with mock.patch.object(pruefen, "HOECHSTENS", 0.7):
+            self._bauen(V4.replace(b",CN", b",US"), alt=V4 + V6)
+
+    def test_aufruf(self):
+        def datei(name, daten):
+            pfad = os.path.join(self.o, name)
+            with open(pfad, "wb") as f:
+                f.write(daten)
+            return pfad
+        neu = V4.replace(b",CN", b",US")
+        ziel = os.path.join(self.o, "dist")
+        ruf = ["--v4", datei("4", neu), "--v6", datei("6", V6),
+               "--sha-v4", datei("s4", _sha(neu, "a").encode()), "--sha-v6", datei("s6", _sha(V6, "b").encode()),
+               "--stand", "2026-12-28", "--ziel", ziel, "--alt", datei("alt.gz", gzip.compress(V4 + V6))]
+        with mock.patch("sys.stderr"), mock.patch("sys.stdout"):
+            self.assertEqual(pruefen.main(ruf), 1)
+            self.assertFalse(os.path.exists(ziel))
+            self.assertEqual(pruefen.main(ruf + ["--grosse-aenderung"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

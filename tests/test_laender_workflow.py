@@ -55,6 +55,20 @@ class TestLaenderWorkflow(unittest.TestCase):
             self.assertIn(f, _schritt(self.wf, "Laden")["run"])
         self.assertIn("checksum", _schritt(self.wf, "Laden")["run"])
 
+    def test_vergleich_mit_dem_letzten_stand(self):
+        s = _schritt(self.wf, "Pruefen")
+        self.assertIn("--alt", s["run"])
+        # Nur ein Release ohne Anhang darf ohne Vergleich durch, ein
+        # gescheiterter Abruf nicht: kein "|| true", kein "2>/dev/null".
+        self.assertNotIn("||", s["run"])
+        self.assertNotIn("/dev/null", s["run"])
+        # Freigeben geht nur von Hand und steht auf nein.
+        an = self.wf.get("on", self.wf.get(True))
+        schalter = an["workflow_dispatch"]["inputs"]["grosse_aenderung"]
+        self.assertEqual((schalter["type"], schalter["default"]), ("boolean", False))
+        self.assertEqual(s["env"]["GROSSE_AENDERUNG"], "${{ inputs.grosse_aenderung }}")
+        self.assertIn('[ "$GROSSE_AENDERUNG" = "true" ]', s["run"])
+
     def test_json_als_letztes(self):
         lauf = _schritt(self.wf, "Veroeffentlichen")["run"]
         gz = lauf.index("dist/laender.csv.gz --clobber")

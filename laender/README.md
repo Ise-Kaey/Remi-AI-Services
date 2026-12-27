@@ -17,6 +17,11 @@ by hand. It downloads `user-country-ipv4.csv` and `user-country-ipv6.csv`,
 checks them against the SHA-256 that sapics publishes (tag `checksum`), and
 [`pruefen.py`](pruefen.py) checks every line: `start,end,CC`, the right IP
 version, sorted and without overlap, at least 100 000 ranges per version.
+It also compares with the published state: if more than 1 % of the addresses it
+already knew are now in another country or in none, the run fails (IPv4 and IPv6
+each on their own; newly assigned addresses do not count). A normal week moves
+0.15 % at most (measured 28.09. to 21.12.2026). If such a change is real, start
+the workflow by hand with `grosse_aenderung`.
 Only then it uploads, always under the same tag:
 
 | File | Content |
@@ -41,7 +46,12 @@ Remi AI nutzt sie für Ländersperren hinter einem Reverse Proxy; nachgeschlagen
 wird lokal.
 
 Der Workflow läuft wöchentlich und von Hand, prüft gegen die Prüfsummen von
-sapics und mit `pruefen.py` jede Zeile, und lädt dann unter dem festen Tag
+sapics und mit `pruefen.py` jede Zeile. Er vergleicht auch mit dem
+veröffentlichten Stand: Liegen über 1 % der schon bekannten Adressen in einem
+anderen Land oder in keinem mehr, scheitert der Lauf (IPv4 und IPv6 je für sich;
+neu vergebene Adressen zählen nicht). In normalen Wochen sind es höchstens 0,15 %
+(gemessen 28.09. bis 21.12.2026). Stimmt eine so große Änderung, den Workflow von
+Hand mit `grosse_aenderung` starten. Danach lädt er unter dem festen Tag
 `laender` hoch: `laender.csv.gz`, `laender.csv.gz.sha256` und zuletzt
 `laender.json`. Ohne Änderung wird nichts hochgeladen; scheitert eine Prüfung,
 bleibt der alte Stand.

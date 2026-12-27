@@ -2,7 +2,9 @@
 #
 # Quelle: sapics/ip-location-db, Datenbank user-country (PDDL 1.0, gemeinfrei).
 # Woechentlich und von Hand: laden, gegen die Pruefsummen von sapics pruefen,
-# laender/pruefen.py prueft Format und Umfang und packt EIN gz. Veroeffentlicht
+# laender/pruefen.py prueft Format und Umfang und packt EIN gz. Ziehen gegenueber
+# dem letzten Stand ueber 1 % der Adressen in ein anderes Land, faellt der Lauf
+# durch; stimmt die Aenderung, laesst "grosse_aenderung" sie von Hand zu. Veroeffentlicht
 # unter dem festen Tag "laender"; die drei Anhaenge werden ersetzt. Faellt
 # eine Pruefung durch, endet der Lauf rot und der alte Stand bleibt stehen.
 #
@@ -18,6 +20,11 @@ on:
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
+    inputs:
+      grosse_aenderung:
+        description: "Auch eine auffaellig grosse Aenderung veroeffentlichen (vorher den roten Lauf ansehen)"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -53,12 +60,26 @@ jobs:
           done
           ls -l roh
 
+      # Ohne Vergleich nur, wenn es noch keinen Stand gibt: scheitert der Abruf,
+      # endet der Lauf rot.
       - name: Pruefen
+        env:
+          GROSSE_AENDERUNG: ${{ inputs.grosse_aenderung }}
         run: |
+          mehr=()
+          tags=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          if grep -qx "$TAG" <<< "$tags"; then
+            anhaenge=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            if grep -qx laender.csv.gz <<< "$anhaenge"; then
+              gh release download "$TAG" -p laender.csv.gz -D alt
+              mehr+=(--alt alt/laender.csv.gz)
+            fi
+          fi
+          if [ "$GROSSE_AENDERUNG" = "true" ]; then mehr+=(--grosse-aenderung); fi
           python3 laender/pruefen.py \
             --v4 roh/user-country-ipv4.csv --v6 roh/user-country-ipv6.csv \
             --sha-v4 roh/user-country-ipv4.csv.sha256 --sha-v6 roh/user-country-ipv6.csv.sha256 \
-            --stand "$(date -u +%F)" --ziel dist
+            --stand "$(date -u +%F)" --ziel dist "${mehr[@]}"
           ls -l dist
 
       # Gleicher Inhalt und laender.json da: nichts hochladen -- der Stand in
