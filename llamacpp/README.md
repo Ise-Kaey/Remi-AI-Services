@@ -250,6 +250,9 @@ it to PrismML's `llama.h`:
   following PrismML's `mtmd.h`: without the 20 functions it lacks, and with its
   structs. Tested with images on Ternary-Bonsai-2.5-27B with its mmproj
   (Windows, CUDA); audio and video are untested.
+- Since `30256a2-b2` all libraries in the wheel keep the name from the build on
+  Linux and macOS (`libllama.so.0`, `libllama.0.dylib`), and the binding looks
+  for that name too: `libmtmd` asks for `libllama` under exactly this name.
 - Since `ba8becb-b2`, `Llama(...)` takes:
   - `n_cpu_moe=N`: the MoE experts of the first N layers stay in host memory
     (like `--n-cpu-moe`); below 0 is an error, as at the server;

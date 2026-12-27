@@ -792,25 +792,17 @@ def _lib_teile(name: str, welches: str):
     return m.group(1), len([t for t in m.group(2).split(".") if t])
 
 
-def _llama_name(welches: str) -> str:
-    """Der Name, den ctypes in ``llama_cpp/lib/`` oeffnet."""
-    return {"windows": "llama.dll", "linux": "libllama.so", "macos": "libllama.dylib"}[welches]
-
-
-def lib_paare(ordner: str, variante: str, staemme=_LIB_STAEMME,
-              llama_fuer_ctypes: bool = True) -> list:
+def lib_paare(ordner: str, variante: str, staemme=_LIB_STAEMME) -> list:
     """
     (Datei auf der Platte, Name im Rad) fuer alles, was nach
     ``llama_cpp/lib/`` gehoert. Linux und macOS: jede Bibliothek EINMAL als
     echte Datei unter ihrem SONAME (``libggml.so.0``) -- ein Rad kennt keine
-    Links. libllama liegt unter dem Namen, den ctypes oeffnet; ihr SONAME
-    braucht nur mtmd, und den loest der Lader ueber die schon geladene
-    Bibliothek auf. Entschieden wird am Namen, nicht am Link: auch nach einem
-    Auspacken ohne Links kommt dasselbe heraus.
+    Links. Unter genau diesem Namen verlangt libmtmd die libllama, und die
+    Bindung sucht ihn auch (bindung.patch, _ctypes_extensions.py). Entschieden
+    wird am Namen, nicht am Link: auch nach einem Auspacken ohne Links kommt
+    dasselbe heraus.
 
-    Fuer das Server-Archiv: ``staemme`` mit den Teilen des Servers und
-    ``llama_fuer_ctypes=False`` -- dort laedt llama-server libllama unter
-    ihrem SONAME.
+    Fuer das Server-Archiv: ``staemme`` mit den Teilen des Servers.
     """
     welches = system(variante, "prism")
     paare, gruppen = [], {}
@@ -828,9 +820,6 @@ def lib_paare(ordner: str, variante: str, staemme=_LIB_STAEMME,
         gruppen.setdefault(teile[0], {})[teile[1]] = name
     for stamm, namen in gruppen.items():
         quelle = os.path.join(ordner, namen[max(namen)])
-        if stamm == "llama" and llama_fuer_ctypes:
-            paare.append((os.path.realpath(quelle), _llama_name(welches)))
-            continue
         wahl = namen.get(1, namen.get(0, namen[max(namen)]))
         paare.append((os.path.realpath(quelle), wahl))
     return sorted(paare, key=lambda p: p[1])
@@ -930,12 +919,13 @@ def rad_packen(lib_ordner: str, variante: str, herkunft: str, ziel: str) -> str:
     rad = _nachbar("rad")
     welches = system(variante, herkunft)
     paare = lib_paare(lib_ordner, variante)
-    if _llama_name(welches) not in [n for _p, n in paare]:
-        raise RuntimeError("%s fehlt in %s" % (_llama_name(welches), lib_ordner))
+    staemme = [(_lib_teile(n, welches) or ("", 0))[0] for _p, n in paare]
+    for stamm in ("llama", "mtmd"):       # beide oeffnet die Bindung selbst
+        if stamm not in staemme:
+            raise RuntimeError("%s fehlt in %s" % (stamm, lib_ordner))
     art = rad_art(variante, herkunft)
     for praefix, stamm in _BACKEND_PFLICHT:
-        if art.startswith(praefix) and not any(
-                (_lib_teile(n, welches) or ("", 0))[0] == stamm for _p, n in paare):
+        if art.startswith(praefix) and stamm not in staemme:
             raise RuntimeError("%s-Rad ohne %s in %s" % (art, stamm, lib_ordner))
     # Lizenzen, die der Bau neben die Bibliotheken legt (LICENSE-LLVM-OpenMP)
     fremde_lizenzen = sorted(n for n in os.listdir(lib_ordner)
@@ -1118,7 +1108,7 @@ def packen(bau_ordner: str, quelle: str, variante: str, ziel: str,
         versionen = versionen or hoechste_versionen
 
     paare = [(os.path.join(bin_ordner, server), server)]
-    paare += lib_paare(bin_ordner, variante, _ARCHIV_STAEMME, llama_fuer_ctypes=False)
+    paare += lib_paare(bin_ordner, variante, _ARCHIV_STAEMME)
     lizenzen = [(os.path.join(bin_ordner, n), n) for n in vorhanden if n.startswith("LICENSE-")]
     lizenzen.append((os.path.join(quelle, "LICENSE"), "LICENSE-llama.cpp"))
 

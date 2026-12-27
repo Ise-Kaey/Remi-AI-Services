@@ -10,10 +10,14 @@ Koepfen steht. Hier ohne Compiler: geprueft wird, was erzeugt und verglichen
 wird. Den echten Lauf macht ``bau.py --strukturen``.
 """
 import ctypes
+import importlib.util
 import json
 import os
+import pathlib
 import shutil
 import subprocess
+import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -380,14 +384,43 @@ class TestGepatchteBindungPasstZuDenKoepfen(unittest.TestCase):
                       bau.fehlende_funktionen(os.path.join(bau.BINDUNG, "llama_cpp")))
 
 
+class TestLaderFindetDasRad(unittest.TestCase):
+    def test_llama_und_mtmd_unter_dem_namen_im_rad(self):
+        """
+        Lauf 52121134385 (27.12.2026): Linux und macOS rot, weil im Rad
+        libmtmd.so.0 lag und die Bindung libmtmd.so suchte. Hier treffen
+        Radbau und Lader aufeinander.
+        """
+        bau_namen = {
+            "linux-cpu": ("linux", ("lib%s.so", "lib%s.so.0", "lib%s.so.0.7.0")),
+            "macos-arm64": ("darwin", ("lib%s.dylib", "lib%s.0.dylib", "lib%s.0.7.0.dylib"))}
+        for variante, (plattform, muster) in bau_namen.items():
+            with self.subTest(variante=variante), tempfile.TemporaryDirectory() as tmp:
+                bin_ordner, lib = os.path.join(tmp, "bin"), os.path.join(tmp, "lib")
+                os.makedirs(bin_ordner)
+                os.makedirs(lib)
+                for stamm in ("llama", "mtmd", "ggml"):
+                    for m in muster:
+                        open(os.path.join(bin_ordner, m % stamm), "wb").close()
+                for name in bau.lib_dateien(bin_ordner, variante):
+                    open(os.path.join(lib, name), "wb").close()
+                pfad = os.path.join(bau.bindung_vorbereiten(tmp), "_ctypes_extensions.py")
+                spec = importlib.util.spec_from_file_location("_lader_" + plattform, pfad)
+                modul = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(modul)
+                with mock.patch.object(sys, "platform", plattform), \
+                        mock.patch.object(modul.ctypes, "CDLL", side_effect=lambda p, **_: p):
+                    for stamm in ("llama", "mtmd"):
+                        geladen = modul.load_shared_library(stamm, pathlib.Path(lib))
+                        # der SONAME: genau so verlangt ihn libmtmd von libllama
+                        self.assertEqual(os.path.basename(geladen), muster[1] % stamm)
+
+
 class TestLaderUnterWindows(unittest.TestCase):
     """winmode=0 (RTLD_GLOBAL ist dort 0) hiess die alte Suchreihenfolge: eine
     ggml.dll im Arbeitsordner gewann gegen die des Rads."""
 
     def test_keine_alte_suchreihenfolge_und_kein_path(self):
-        import importlib.util
-        import pathlib
-        import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             pfad = os.path.join(bau.bindung_vorbereiten(tmp), "_ctypes_extensions.py")
             spec = importlib.util.spec_from_file_location("erweiterung_probe", pfad)

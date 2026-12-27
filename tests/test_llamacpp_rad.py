@@ -196,21 +196,21 @@ class TestLibDateien(_Ordner):
 
     def test_lib_dateien_linux_unter_soname(self):
         # Kopien statt Links (wie nach einem Auspacken ohne Links): der Name
-        # entscheidet. libllama unter dem Namen, den ctypes oeffnet.
+        # entscheidet.
         self._anlegen("libllama.so", "libllama.so.0", "libllama.so.0.0.12397",
                       "libggml.so", "libggml.so.0", "libggml.so.0.9.4",
                       "libggml-cpu-haswell.so", "libmtmd.so.0", "libmtmd.so.0.0.12397",
                       "libgomp.so.1", "llama-server", "libllama-common.so.0")
         self.assertEqual(sorted(bau.lib_dateien(self.tmp, "linux-cpu")),
                          ["libggml-cpu-haswell.so", "libggml.so.0", "libgomp.so.1",
-                          "libllama.so", "libmtmd.so.0"])
+                          "libllama.so.0", "libmtmd.so.0"])
 
     def test_lib_dateien_macos(self):
         self._anlegen("libllama.dylib", "libllama.0.dylib", "libllama.0.0.12397.dylib",
                       "libggml.dylib", "libggml.0.dylib", "libggml.0.9.4.dylib",
                       "libggml-metal.0.dylib", "llama-server")
         self.assertEqual(sorted(bau.lib_dateien(self.tmp, "macos-arm64")),
-                         ["libggml-metal.0.dylib", "libggml.0.dylib", "libllama.dylib"])
+                         ["libggml-metal.0.dylib", "libggml.0.dylib", "libllama.0.dylib"])
 
     @unittest.skipUnless(hasattr(os, "symlink"), "kein symlink")
     def test_linux_links_werden_echte_dateien(self):
@@ -275,7 +275,7 @@ class TestPrismLaden(_Ordner):
 class TestRadPacken(_Ordner):
     def test_rad_packen_legt_alles_hinein_und_prueft(self):
         lib = os.path.join(self.tmp, "lib")
-        for name in ("llama.dll", "ggml-base.dll", "ggml.dll", "llama-server.exe"):
+        for name in ("llama.dll", "mtmd.dll", "ggml-base.dll", "ggml.dll", "llama-server.exe"):
             _datei(lib, name, b"MZ" + name.encode())
         ziel = os.path.join(self.tmp, "aus")
         with mock.patch.object(bau, "_lauf", side_effect=AssertionError("kein git hier")):
@@ -309,8 +309,14 @@ class TestRadPacken(_Ordner):
         self.assertEqual(beipack["herkunft"], "prism")
         self.assertEqual(beipack["variante"], "win-cpu")
 
-    def _packen(self, variante, namen):
-        lib = os.path.join(self.tmp, "lib")
+    def test_ohne_llama_oder_mtmd_kein_rad(self):
+        # Beide oeffnet die Bindung selbst; ggml kommt ueber libllama.
+        for fehlt, da in (("mtmd", "llama.dll"), ("llama", "mtmd.dll")):
+            with self.subTest(fehlt=fehlt), self.assertRaisesRegex(RuntimeError, fehlt + " fehlt"):
+                self._packen("win-cpu", (da,), lib="lib-" + fehlt)
+
+    def _packen(self, variante, namen, lib="lib"):
+        lib = os.path.join(self.tmp, lib)
         for name in namen:
             _datei(lib, name, b"MZ" + name.encode())
 
@@ -322,7 +328,7 @@ class TestRadPacken(_Ordner):
             return bau.rad_packen(lib, variante, "prism", os.path.join(self.tmp, "aus"))
 
     def test_lizenzen_aus_dem_bibliotheksordner_kommen_mit(self):
-        pfad = self._packen("win-cpu", ("llama.dll", "ggml-base.dll", "libomp.dll",
+        pfad = self._packen("win-cpu", ("llama.dll", "mtmd.dll", "ggml-base.dll", "libomp.dll",
                                         "LICENSE-LLVM-OpenMP"))
         with zipfile.ZipFile(pfad) as z:
             namen = set(z.namelist())
@@ -333,18 +339,12 @@ class TestRadPacken(_Ordner):
         # ggml laedt Backends in Release-Bauten STUMM: ein cu-Rad ohne
         # ggml-cuda rechnete wortlos auf der CPU (Review-Befund W1).
         with self.assertRaises(RuntimeError):
-            self._packen("win-cuda", ("llama.dll", "ggml-base.dll", "ggml-cpu-x64.dll"))
-        self.assertTrue(self._packen("win-cuda", ("llama.dll", "ggml-cuda.dll")))
+            self._packen("win-cuda", ("llama.dll", "mtmd.dll", "ggml-base.dll", "ggml-cpu-x64.dll"))
+        self.assertTrue(self._packen("win-cuda", ("llama.dll", "mtmd.dll", "ggml-cuda.dll")))
 
     def test_vulkan_rad_ohne_vulkan_backend_ist_kein_rad(self):
         with self.assertRaises(RuntimeError):
-            self._packen("win-vulkan", ("llama.dll", "ggml-base.dll"))
-
-    def test_ohne_llama_bibliothek_kein_rad(self):
-        lib = os.path.join(self.tmp, "lib")
-        _datei(lib, "ggml.dll", b"MZ")
-        with self.assertRaises(RuntimeError):
-            bau.rad_packen(lib, "win-cpu", "prism", os.path.join(self.tmp, "aus"))
+            self._packen("win-vulkan", ("llama.dll", "mtmd.dll", "ggml-base.dll"))
 
 
 if __name__ == "__main__":

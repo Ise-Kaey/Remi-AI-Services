@@ -255,6 +255,9 @@ ihn an PrismMLs `llama.h` an:
   PrismMLs `mtmd.h`: ohne die 20 Funktionen, die dort fehlen, und mit seinen
   Strukturen. Geprüft mit Bildern an Ternary-Bonsai-2.5-27B samt mmproj
   (Windows, CUDA); Ton und Video sind nicht erprobt.
+- Seit `30256a2-b2` heißen unter Linux und macOS alle Bibliotheken im Rad wie
+  im Bau (`libllama.so.0`, `libllama.0.dylib`), und die Bindung sucht sie auch
+  so: `libmtmd` verlangt `libllama` unter genau diesem Namen.
 - Seit `ba8becb-b2` nimmt `Llama(...)`:
   - `n_cpu_moe=N`: die MoE-Experten der ersten N Schichten bleiben im
     Hauptspeicher (wie `--n-cpu-moe`); unter 0 ist ein Fehler, wie am Server;
